@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "thesis_resolution_run_v1",
+  "retrievedAt": "2026-12-02T11:59:28Z",
+  "firstPrintEvidenceRequired": true,
+  "weeklyClaimsSchedule": {
+    "source": "https://oui.doleta.gov/unemploy/claims_arch.asp",
+    "releaseExceptions": {
+      "2026-11-26": "2026-11-25"
+    }
+  },
+  "ledgerRepo": "PolicyEngine/chronicle",
+  "ledgerBranch": "codex/thesis-ledger-facts",
+  "ledgerRepoSha": "ca7c6fcfc7713d20f2acc2d10191db0ff36979fb",
+  "facts": [
+    {
+      "dataPointId": "bls.jolts.job_openings.2026_10.first_print",
+      "sourceVintage": "2026-12-02",
+      "retrievedAt": "2026-12-02T11:59:28Z",
+      "targetContentHash": "e464aa5ffca1a660d0e89b375382c6a8f4d6a61203d7a6743f7fcebe3896a2fc",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-02/2026-12-02t11-59-28z-resolve-pending/responses/jts000000000000000jol-2026-12-02-2268104438fa62f7.json.gz",
+        "sha256": "2268104438fa62f718d0e5347b7b3232415f69b0819156fcf30e867f8cf01514",
+        "bytes": 1088,
+        "gzipSha256": "df0baa8036b5b03122f8ce64b7bbd65086b2fd8496357cf4f54d4b3d8c6d1d4e",
+        "gzipBytes": 370,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bls.jolts.quits_rate.2026_10.first_print",
+      "sourceVintage": "2026-12-02",
+      "retrievedAt": "2026-12-02T11:59:28Z",
+      "targetContentHash": "e34e567dd22af66b8a7fd7522759f16c936e8c17fc330767dc31316fd36ef905",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-02/2026-12-02t11-59-28z-resolve-pending/responses/jts000000000000000qur-2026-12-02-65c5f79191f2417c.json.gz",
+        "sha256": "65c5f79191f2417cd00fb695fa44dee8ce1fb03a73f1941730ba57798cf32c6f",
+        "bytes": 1079,
+        "gzipSha256": "c2c76afc26b52aaf2363e4455947cce522d617b564de7fc58fe955733bec1f7a",
+        "gzipBytes": 345,
+        "contentEncoding": "gzip"
+      }
+    }
+  ],
+  "custodyInventoryVersion": 2,
+  "runMode": "resolver",
+  "ok": true,
+  "manifestHashSemantics": "canonical-json-v1; exclude artifacts where artifactType=manifest and exclude custodyRootSha256",
+  "artifacts": [
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-02/2026-12-02t11-59-28z-resolve-pending/responses/jts000000000000000jol-2026-12-02-2268104438fa62f7.json.gz",
+      "sha256": "df0baa8036b5b03122f8ce64b7bbd65086b2fd8496357cf4f54d4b3d8c6d1d4e",
+      "bytes": 370,
+      "createdAt": "2026-12-02T11:59:28Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-02/2026-12-02t11-59-28z-resolve-pending/responses/jts000000000000000qur-2026-12-02-65c5f79191f2417c.json.gz",
+      "sha256": "c2c76afc26b52aaf2363e4455947cce522d617b564de7fc58fe955733bec1f7a",
+      "bytes": 345,
+      "createdAt": "2026-12-02T11:59:28Z"
+    },
+    {
+      "artifactType": "manifest",
+      "path": "records/resolutions/2026-12-02/2026-12-02t11-59-28z-resolve-pending/manifest.json",
+      "sha256": "f26011352a8c83c67412195663d204b44f2474d092ce1b81c0fab34ee1688ec6",
+      "bytes": 2377,
+      "createdAt": "2026-12-02T11:59:28Z",
+      "hashMode": "canonical-json-v1; exclude artifacts where artifactType=manifest and exclude custodyRootSha256"
+    }
+  ],
+  "custodyRootSha256": "6753ff4d683c397791e976738c03f9a6d0f85c9046b3c3b049da80502299e04f"
+}
