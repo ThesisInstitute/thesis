@@ -1,11 +1,11 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-03",
+  "asOf": "2026-12-05",
   "run": {
     "logAvailable": true,
-    "completed": true,
+    "completed": false,
     "loopCompleted": true,
-    "error": ""
+    "error": "LedgerProposalError  append gate did not complete for PolicyEngine/chronicle 465 after 150.0 of 150 allowed minutes  no verdict yet (Trusted base append gate  only skipped twins so far)"
   },
   "targets": {
     "ons.labour.claimant_count.2026_06.first_print": {
@@ -803,8 +803,64 @@
       "state": "refused",
       "code": "FIRST_PRINT_WINDOW_MISSED",
       "reason": "The resolver refused this target at its first-print check."
+    },
+    "bls.ces.nonfarm_payrolls.change.2026_11.first_print": {
+      "forecastSlug": "nonfarm-payrolls-november-2026",
+      "resolutionDate": "2026-12-04",
+      "state": "resolved_this_run",
+      "code": "RESOLVED_BUT_RUN_FAILED",
+      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
+    },
+    "bls.cps.employed_people_by_occupation.business_financial_operations.2026_11.first_print": {
+      "forecastSlug": "cps-business-financial-employment-november-2026",
+      "resolutionDate": "2026-12-04",
+      "state": "resolved_this_run",
+      "code": "RESOLVED_BUT_RUN_FAILED",
+      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
+    },
+    "bls.cps.employed_people_by_occupation.computer_mathematical.2026_11.first_print": {
+      "forecastSlug": "cps-computer-math-employment-november-2026",
+      "resolutionDate": "2026-12-04",
+      "state": "resolved_this_run",
+      "code": "RESOLVED_BUT_RUN_FAILED",
+      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
+    },
+    "bls.cps.employed_people_by_occupation.healthcare_support.2026_11.first_print": {
+      "forecastSlug": "cps-healthcare-support-employment-november-2026",
+      "resolutionDate": "2026-12-04",
+      "state": "resolved_this_run",
+      "code": "RESOLVED_BUT_RUN_FAILED",
+      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
+    },
+    "bls.cps.employed_people_by_occupation.office_administrative_support.2026_11.first_print": {
+      "forecastSlug": "cps-office-admin-employment-november-2026",
+      "resolutionDate": "2026-12-04",
+      "state": "resolved_this_run",
+      "code": "RESOLVED_BUT_RUN_FAILED",
+      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
+    },
+    "bls.cps.employed_people_by_occupation.production.2026_11.first_print": {
+      "forecastSlug": "cps-production-employment-november-2026",
+      "resolutionDate": "2026-12-04",
+      "state": "resolved_this_run",
+      "code": "RESOLVED_BUT_RUN_FAILED",
+      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
+    },
+    "bls.cps.employed_people_by_occupation.transportation_material_moving.2026_11.first_print": {
+      "forecastSlug": "cps-transport-material-moving-employment-november-2026",
+      "resolutionDate": "2026-12-04",
+      "state": "resolved_this_run",
+      "code": "RESOLVED_BUT_RUN_FAILED",
+      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
+    },
+    "bls.cps.unemployment_rate.2026_11.first_print": {
+      "forecastSlug": "unemployment-rate-november-2026",
+      "resolutionDate": "2026-12-04",
+      "state": "resolved_this_run",
+      "code": "RESOLVED_BUT_RUN_FAILED",
+      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
     }
   },
-  "generatedAtUtc": "2026-12-03T16:07:32Z",
-  "workflowRun": "47146146940"
+  "generatedAtUtc": "2026-12-05T00:14:19Z",
+  "workflowRun": "47430615617"
 }
