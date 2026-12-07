@@ -1,11 +1,11 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-06",
+  "asOf": "2026-12-07",
   "run": {
     "logAvailable": true,
     "completed": false,
     "loopCompleted": true,
-    "error": "LedgerProposalError  append gate did not complete for PolicyEngine/chronicle 466 after 150.0 of 150 allowed minutes  no verdict yet (Trusted base append gate  only skipped twins so far)"
+    "error": "LedgerProposalError  append gate did not complete for PolicyEngine/chronicle 467 after 150.0 of 150 allowed minutes  no verdict yet (Trusted base append gate  only skipped twins so far)"
   },
   "targets": {
     "ons.labour.claimant_count.2026_06.first_print": {
@@ -861,6 +861,6 @@
       "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
     }
   },
-  "generatedAtUtc": "2026-12-06T00:05:48Z",
-  "workflowRun": "47571496483"
+  "generatedAtUtc": "2026-12-07T00:04:45Z",
+  "workflowRun": "47704164105"
 }
