@@ -484,6 +484,29 @@ def test_grounding_refuses_artifacts_of_another_run(monkeypatch, tmp_path, case)
         attach._verify_against_artifacts(*KEY, rows)
 
 
+@pytest.mark.parametrize("field, value, refusal", [
+    ("headline", "-$9.9B",
+     r"row field 'headline' is neither checked against the run artifacts nor declared prose"),
+    ("provision_title", "Another provision", r"DRIFT in provision_title"),
+])
+def test_a_row_field_outside_the_lists_is_checked_or_refused(monkeypatch, tmp_path, field, value,
+                                                              refusal):
+    """A field the row gains later is never silently unverified: one the
+    compute-row artifact carries must equal it, and any other is refused."""
+    rows = _ground_copies(monkeypatch, tmp_path)
+    rows[0][field] = value
+    with pytest.raises(SystemExit, match=refusal):
+        attach._verify_against_artifacts(*KEY, rows)
+
+
+def test_a_row_field_the_compute_row_carries_attaches_when_equal(monkeypatch, tmp_path):
+    rows = _ground_copies(monkeypatch, tmp_path)
+    (ground,) = attach.GROUNDING[KEY]
+    block = json.loads(ground["compute_row"].read_text(encoding="utf-8"))
+    rows[0]["provision_title"] = block["provision_title"]
+    attach._verify_against_artifacts(*KEY, rows)
+
+
 # --------------------------------------------------------------------------- #
 # I5's boundary, leaf by leaf: change any single field of the row or of one of  #
 # its three artifacts, and the row is refused, unless the field is declared     #
