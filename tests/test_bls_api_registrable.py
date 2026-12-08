@@ -1348,7 +1348,10 @@ def test_a_restore_fault_reds_a_run_with_nothing_new_to_record(
 ) -> None:
     # November's print is not out, so the run fetches and appends nothing.
     # The fault alone must still end it red, or no issue would name it.
+    # The run's day is pinned to its own `now`, so the December release stays
+    # ahead of it whatever the date the suite runs on.
     monkeypatch.setattr(resolve_pending, "ROOT", tmp_path)
+    monkeypatch.setattr(resolve_pending, "local_today", lambda: dt.date(2026, 9, 25))
     run_dir = _partial_restatement_run()
     monkeypatch.setattr(
         resolve_pending,
