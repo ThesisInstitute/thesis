@@ -833,9 +833,9 @@ def test_undecodable_event_redaction_would_hide_is_still_a_command_failure(
 
 
 def test_event_redaction_cannot_keep_as_json_fails_the_stage(monkeypatch):
-    """A line that decodes but whose value-wise redaction gives out falls
-    back to plain text. If that breaks its syntax, the event would be
-    dropped as diagnostic text; the stage fails instead."""
+    """A line that decodes but whose value-wise redaction gives out fails
+    the stage, whatever plain-text redaction would do: plain-text redaction
+    cannot vouch for a decoded event."""
 
     line = json.dumps({"type": "item.completed", "note": "API_KEY=abc"})
     assert json.loads(runner.redact_codex_stream(line, "stdout"))["note"] == (

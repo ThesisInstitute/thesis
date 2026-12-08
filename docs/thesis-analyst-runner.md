@@ -151,30 +151,35 @@ entry on that path, even with a link back to the same directory, changes it.
 Once the stage's tree is moved aside, the rebuild is written under a temporary
 name and renamed into place, so the run directory's path holds either nothing
 or the whole rebuild: the runner's pre-stage artifacts and the stage's last
-message if that is a plain file. If the run directory cannot be rebuilt, the
-runner writes nothing more, exits 1 and emits no new manifest. What is left
-depends on where the rebuild stopped:
+message if that is a plain file. If the run directory cannot be rebuilt, or
+the stage's tree cannot be removed once it is, the runner writes nothing more,
+exits 1 and emits no new manifest. Here the stage's tree is whatever the stage
+left at the run directory's path: the directory, or a link or file that
+replaced it. What is left depends on where the rebuild stopped:
 
 - The path to the run directory changed, or a pre-stage artifact cannot be
-  restored: nothing is moved, the stage's tree stays at the run directory's
-  path, and the error does not name it.
+  restored: nothing is moved, so whatever the stage left stays where it left
+  it, and the error names none of it.
 - The stage's tree cannot be moved aside: the error says it is left in place
   at the run directory's path. If the runner could not even look up that path,
   the error says so rather than naming a tree.
 - A write while rebuilding failed (or any other error after the stage's tree
-  was moved aside): the run directory's path holds nothing, and the error
-  names the stage's tree beside it, and a partial rebuild the runner could not
-  remove.
+  was moved aside and before the rebuild was renamed into place): the run
+  directory's path holds nothing. The error names the stage's tree beside it,
+  if the stage left one, and a partial rebuild the runner could not remove.
 - Only the stage's tree could not be removed: the error says the run
   directory was rebuilt.
-- The runner was killed by a signal while rebuilding: nothing is named, and
-  the path holds the stage's tree, nothing, or the whole rebuild, depending on
-  when. Look for `.<run>.stage-*` and `.<run>.build-*` beside the run
-  directory.
+- The runner was killed by a signal or interrupted while rebuilding: nothing
+  is named (an interrupted runner still removes a rebuild not yet in place),
+  and the path holds the stage's tree, nothing, or the whole rebuild,
+  depending on when. Look for `.<run>.stage-*` and `.<run>.build-*` beside
+  the run directory.
 
 Removing the stage's tree also removes anything the stage moved into the run
-directory from elsewhere in the checkout. The violations name each path; the
-agent's bytes are not kept.
+directory from elsewhere in the checkout. The violations name each path and
+quote no file's contents. Of the files in the stage's tree, the rebuild keeps
+only a plain last message; a failed rebuild leaves the whole tree on disk, as
+above.
 
 The guard has limits. The runner stops the Codex process, not processes the
 stage left running, so such a process can change the run directory after the
@@ -188,7 +193,7 @@ directory read limit (256 MiB), and stops reading there.
 
 Apart from the run directory, the names the rebuild uses beside it, and what
 the stage moved into the run directory, the rest of the checkout is the
-operator's and the runner never touches it. Custody inventory
+operator's, and the guard and the rebuild never touch it. Custody inventory
 v2 independently rejects unreferenced files at promotion. Ladder modes keep
 their sealed contracts and do not gain the prompt note; the flag is for
 fast/full lanes only.
@@ -260,8 +265,8 @@ run that stopped at its draft or review has that stage's `draft_` or
 `validation` and `cellsPath` are null. A harness failure after parsing
 (`normalize`, `seal`, `validate`) keeps the artifacts its stage had written.
 
-A run ends with no record only when the runner cannot write one into its run
-directory:
+A run ends with no record only when the runner cannot, or must not, write one
+into its run directory:
 
 - The guard cannot rebuild the run directory: the path to it changed during
   the stage, a pre-stage artifact cannot be restored, the stage's tree cannot
@@ -269,9 +274,10 @@ directory:
   stage left on the parent), or the stage left a tree the runner cannot remove
   (the run directory is then rebuilt, but the run still ends here). The runner
   writes nothing more and prints `run directory unsafe after agent stage: …`.
-  Once the rebuild has started, the message names the stage's tree, left in
-  place or beside the run directory, and any partial rebuild left beside it;
-  see the guard paragraph above for each case.
+  Once the rebuild has started, the message names what is left: the stage's
+  tree, in place or beside the run directory, and any partial rebuild beside
+  it, or it says the run directory could not be looked up. See the guard
+  paragraph above for each case.
 - The guard cannot fingerprint the run directory before a guarded stage: an
   earlier stage took read permission from its parent, say. The runner prints
   `run directory unsafe after agent stage: run directory could not be
@@ -364,12 +370,14 @@ Codex path and the `--command` path:
    `ghp_`, `github_pat_`, `xoxb-`/`xoxp-`, `AIza`, `eyJhbGciOi` JWTs, and
    `AKIA`), replacing matches with `[REDACTED]`. JSON documents and JSONL
    event lines are redacted value-wise so they stay parseable, and clean
-   content passes through byte-identical. A Codex event line that value-wise
-   redaction cannot handle fails the stage. A `--command` line or a response
-   document that does not decode gets plain-text redaction, which does not see
-   a secret inside an escaped JSON string. Because redaction happens before
-   sealing, custody roots commit to the already-clean bytes — a post-hoc
-   scrub that breaks attestation is never needed again.
+   content passes through byte-identical. A Codex event line that decodes but
+   that value-wise redaction cannot handle fails the stage; a Codex line that
+   is not JSON gets plain-text redaction and must stay not JSON. A Codex last
+   message, a `--command` line or a response document that does not decode, or
+   whose value-wise redaction gives out, gets plain-text redaction. Plain-text
+   redaction does not see a secret inside an escaped JSON string. Because
+   redaction happens before sealing, custody roots commit to the already-clean
+   bytes — a post-hoc scrub that breaks attestation is never needed again.
 
 `tests/test_thesis_analyst_env_hygiene.py` replays the incident end to end
 with planted secrets and asserts both layers, including that redacted runs

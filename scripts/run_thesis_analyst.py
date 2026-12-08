@@ -1499,8 +1499,9 @@ def redact_stream_line(line: str) -> str:
         return line
     # Agent output: an integer past Python's digit limit is a plain
     # ValueError, and nesting past the decoder's stack a RecursionError.
-    # Either is just a line that is not JSON the runner can redact
-    # value-wise. A Codex event stream does not come here:
+    # Either, from the decoder or from redacting a deep line value-wise,
+    # leaves a line the runner cannot redact value-wise, so it gets
+    # plain-text redaction. A Codex event stream does not come here:
     # redact_codex_stream holds each of its lines to what it was.
     try:
         payload = json.loads(stripped)
@@ -1525,8 +1526,8 @@ def redact_stream_text(text: str) -> str:
 def redact_codex_stream(text: str, stream: str) -> str:
     """redact_stream_text for a Codex event stream, refusing to drop an event.
 
-    parse_codex_jsonl keeps a line as an event when it decodes and as
-    diagnostic text when it is a JSON syntax error. So redaction must not
+    parse_codex_jsonl keeps a line as an event when it decodes to an object
+    and as diagnostic text when it is a JSON syntax error. So redaction must not
     change which a line is. A line whose decoder raises something else (an
     integer past the digit limit, which Codex copies verbatim from
     model-written tool arguments, or nesting past the stack) is an event the
@@ -2009,13 +2010,16 @@ def enforce_ticket_codex_stream_binding(
 # stage moved into the run dir from elsewhere. When the run dir cannot be
 # rebuilt (the path to it changed, an artifact cannot be restored, a write
 # fails, or the stage's tree cannot be moved aside or removed), the runner
-# writes nothing more and exits without a manifest (UnsafeRunDirError). The
-# violations name each path; the agent's bytes are not kept. Without the
-# rebuild a failed run's own directory failed custody and the publisher's
-# file inventory, and one such run refused the whole batch. The rebuild
-# touches nothing outside the run dir's path and the names beside it.
+# writes nothing more and exits without a manifest (UnsafeRunDirError), and
+# what the stage left stays on disk. The violations name each path and quote
+# no file's contents; of the stage's files, a rebuild keeps only a plain last
+# message. Without the rebuild a failed run's own directory failed custody
+# and the publisher's file inventory, and one such run refused the whole
+# batch. The rebuild touches nothing outside the run dir's path and the names
+# beside it.
 
-# A regular file larger than this is fingerprinted by size and mode only.
+# A regular file larger than this is fingerprinted by mode, size and link
+# count, not content.
 RUN_DIR_READ_LIMIT = 256 * 1024 * 1024
 # Directories nested deeper than this are recorded but not descended into.
 RUN_DIR_SCAN_DEPTH = 32
@@ -2589,7 +2593,8 @@ def restore_run_dir(
     UnsafeRunDirError when it cannot rebuild: the caller must then write
     nothing more into the run dir. Once the rebuild has started, the error
     names what is left; a refusal before it (the path changed, an artifact
-    cannot be restored) moves nothing, so the stage's tree stays at the path.
+    cannot be restored) moves and names nothing, so whatever the stage left
+    stays where it left it.
     """
     parent_fd = pre["parentFd"]
     name = pre["runName"]
