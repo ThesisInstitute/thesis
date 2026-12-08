@@ -712,9 +712,11 @@ def step_sd(history: Sequence[float]) -> float | None:
     it gives no scale when its squares or their sum overflow or all underflow
     to 0, where this function can give one.
     Like targetNormalizationScale, it gives no scale for fewer than 3 prints.
-    With 3 or more, it raises when a change or the statistic overflows a float
-    (on Python 3.10, when the variance does), and otherwise gives no scale for
-    one at or below the relative floor.
+    With 3 or more, it raises when a change or the statistic overflows a float,
+    and otherwise gives no scale for one at or below the relative floor. On
+    Python 3.10, which rounds the variance to a float first, it also raises
+    once the variance overflows, gives no scale once it underflows to 0, and
+    can give a scale for a statistic at or below the floor.
     """
 
     if len(history) < 3:

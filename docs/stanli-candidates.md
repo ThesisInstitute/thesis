@@ -266,8 +266,13 @@ real time:
   significant digit) and when some of the site's squares underflow. The site
   gives no scale when its squares or their sum overflow or all underflow to 0,
   as for `[0, 2e154, 0, 2e154]` and `[0, 1e-170, 0, 1e-170]`, where, on Python
-  3.11 and later, `step_sd` gives one. When a window of 3 or more prints has a change or statistic that
-  overflows a float, `step_sd` raises, while the site gives no scale.
+  3.11 and later, `step_sd` gives one. When a window of 3 or more prints has a
+  change or statistic that overflows a float, `step_sd` raises, while the site
+  gives no scale. On Python 3.10, `statistics.stdev` rounds the variance to a
+  float first, so there `step_sd` also raises once the variance overflows,
+  gives no scale once it underflows to 0, and can give a scale for a window
+  whose exact statistic is at or below the floor, as for
+  `[2e-150, 2.0000000000012e-150, 2e-150]`.
 - Each target's sampler seeds derive from its series and period.
 - The script bootstraps the 95% intervals by resampling whole series.
 
