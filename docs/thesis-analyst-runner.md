@@ -149,20 +149,32 @@ reached so far rather than collapsed in the text. The walk must end at the
 directory the guard opened. A stage that renames, replaces or re-points any
 entry on that path, even with a link back to the same directory, changes it.
 Once the stage's tree is moved aside, the rebuild is written under a temporary
-name and renamed into place, so the run directory's path holds either the
-whole rebuild or nothing. If the run directory cannot be rebuilt, the runner
-writes nothing more, exits 1 and emits no new manifest, and the error names
-what is left. When the path to the run directory changed or a pre-stage
-artifact cannot be restored, nothing is moved. When the stage's tree cannot be
-moved aside, the error says it is left in place at the run directory's path.
-When a write while rebuilding failed, the run directory's
-path holds nothing, and the error names the stage's tree beside it, and a
-partial rebuild the runner could not remove. When only the stage's tree could
-not be removed, the error says the run directory was rebuilt: it holds the
-runner's pre-stage artifacts and the stage's plain last message. A runner
-killed by a signal while rebuilding names nothing: look for
-`.<run>.stage-*` and `.<run>.build-*` beside the run directory. The
-violations name each path; the agent's bytes are not kept.
+name and renamed into place, so the run directory's path holds either nothing
+or the whole rebuild: the runner's pre-stage artifacts and the stage's last
+message if that is a plain file. If the run directory cannot be rebuilt, the
+runner writes nothing more, exits 1 and emits no new manifest. What is left
+depends on where the rebuild stopped:
+
+- The path to the run directory changed, or a pre-stage artifact cannot be
+  restored: nothing is moved, the stage's tree stays at the run directory's
+  path, and the error does not name it.
+- The stage's tree cannot be moved aside: the error says it is left in place
+  at the run directory's path. If the runner could not even look up that path,
+  the error says so rather than naming a tree.
+- A write while rebuilding failed (or any other error after the stage's tree
+  was moved aside): the run directory's path holds nothing, and the error
+  names the stage's tree beside it, and a partial rebuild the runner could not
+  remove.
+- Only the stage's tree could not be removed: the error says the run
+  directory was rebuilt.
+- The runner was killed by a signal while rebuilding: nothing is named, and
+  the path holds the stage's tree, nothing, or the whole rebuild, depending on
+  when. Look for `.<run>.stage-*` and `.<run>.build-*` beside the run
+  directory.
+
+Removing the stage's tree also removes anything the stage moved into the run
+directory from elsewhere in the checkout. The violations name each path; the
+agent's bytes are not kept.
 
 The guard has limits. The runner stops the Codex process, not processes the
 stage left running, so such a process can change the run directory after the
@@ -171,10 +183,12 @@ file, and the run then never ends. The walk fails closed where it cannot
 follow the kernel: a parent path longer than the system allows once links are
 expanded, or (untested) a `..` straight after a macOS firmlink, makes the run
 end unsafe before the stage starts. While the stage runs, the runner reads
-the last-message file only if it is a plain file no larger than the run
-directory read limit (256 MB).
+the last-message file only if it is a regular file no larger than the run
+directory read limit (256 MiB), and stops reading there.
 
-The rest of the checkout is the operator's and is never touched. Custody inventory
+Apart from the run directory, the names the rebuild uses beside it, and what
+the stage moved into the run directory, the rest of the checkout is the
+operator's and the runner never touches it. Custody inventory
 v2 independently rejects unreferenced files at promotion. Ladder modes keep
 their sealed contracts and do not gain the prompt note; the flag is for
 fast/full lanes only.
@@ -205,8 +219,9 @@ is its final message, or else the stream's last assistant message, or else the
 stream's last error. A Codex stage that times out with any of these is
 finished: its `command.json` records `timedOut: true` with return code 0, and
 its output goes on to parsing like any other, unless its event stream cannot
-be kept (see `command` in [Failed runs](#failed-runs)), in which case it
-records `timedOut: true` with return code 1. One that stalled after a
+be kept (see `command` in [Failed runs](#failed-runs)) or its tool evidence
+fails verification (`tool_evidence`), in which case it records
+`timedOut: true` with return code 1. One that stalled after a
 plain-text message or error fails as `parse`, an error that embeds a JSON body
 fails as `normalize`, and an intermediate message that holds a valid cell can
 validate. In ticket mode, a stage that timed out after an assistant message but
@@ -234,7 +249,7 @@ agent's output is parsed, in this precedence:
 | --- | --- |
 | `tool_evidence` | A stage's tool evidence failed replay or native binding ([tool evidence](tool-evidence.md)). |
 | `workspace_hygiene` | A guarded stage mutated the workspace. |
-| `command` | A stage exited nonzero, timed out (a Codex stage only when it produced no output), could not start, or was refused by the ticket stream binding. A Codex stage also fails when its event stream holds a line Python cannot decode (an integer past its digit limit, which Codex copies from model-written tool arguments, or nesting past its stack, even in a line that turns out not to be JSON), a JSON line that redaction cannot keep as JSON, or a non-JSON line that redaction would turn into something else; that stage's events are not kept, and its record keeps the timeout the runner measured. In a reviewed run, the message names the stage that failed: draft forecaster, pre-submit reviewer, or revision forecaster. |
+| `command` | A stage exited nonzero, timed out (a Codex stage only when it produced no output), could not start, or was refused by the ticket stream binding. A Codex stage also fails when its event stream holds a line Python cannot decode (an integer past its digit limit, which Codex copies from model-written tool arguments, or nesting past its stack, even in a line that turns out not to be JSON), a JSON event whose value-wise redaction gives out (plain-text redaction cannot stand in for it), or a non-JSON line that redaction would turn into something else; that stage's events are not kept, and its record keeps the timeout the runner measured. In a reviewed run, the message names the stage that failed: draft forecaster, pre-submit reviewer, or revision forecaster. |
 | `parse` | The output holds no JSON cells, an empty payload, numbers custody cannot encode, JSON Python cannot decode (an integer past its digit limit, nesting past its stack), or JSON nested more than 200 levels deep. |
 
 These records keep the prompt, the artifacts of every stage that ran, and
@@ -249,11 +264,14 @@ A run ends with no record only when the runner cannot write one into its run
 directory:
 
 - The guard cannot rebuild the run directory: the path to it changed during
-  the stage, a write while rebuilding failed (a full disk, or an ACL the stage
-  left on the parent), or the stage left a tree the runner cannot remove. The
-  runner writes nothing more and prints `run directory unsafe after agent
-  stage: …`; the message names the stage's tree, left in place or beside the
-  run directory, and any partial rebuild left beside it.
+  the stage, a pre-stage artifact cannot be restored, the stage's tree cannot
+  be moved aside, a write while rebuilding failed (a full disk, or an ACL the
+  stage left on the parent), or the stage left a tree the runner cannot remove
+  (the run directory is then rebuilt, but the run still ends here). The runner
+  writes nothing more and prints `run directory unsafe after agent stage: …`.
+  Once the rebuild has started, the message names the stage's tree, left in
+  place or beside the run directory, and any partial rebuild left beside it;
+  see the guard paragraph above for each case.
 - The guard cannot fingerprint the run directory before a guarded stage: an
   earlier stage took read permission from its parent, say. The runner prints
   `run directory unsafe after agent stage: run directory could not be
@@ -346,7 +364,10 @@ Codex path and the `--command` path:
    `ghp_`, `github_pat_`, `xoxb-`/`xoxp-`, `AIza`, `eyJhbGciOi` JWTs, and
    `AKIA`), replacing matches with `[REDACTED]`. JSON documents and JSONL
    event lines are redacted value-wise so they stay parseable, and clean
-   content passes through byte-identical. Because redaction happens before
+   content passes through byte-identical. A Codex event line that value-wise
+   redaction cannot handle fails the stage. A `--command` line or a response
+   document that does not decode gets plain-text redaction, which does not see
+   a secret inside an escaped JSON string. Because redaction happens before
    sealing, custody roots commit to the already-clean bytes — a post-hoc
    scrub that breaks attestation is never needed again.
 

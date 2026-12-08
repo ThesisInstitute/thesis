@@ -819,9 +819,12 @@ def _verify_stage_record(
             continue
         # The runner writes a codex stage's exit and timeout into its
         # command.json and its native trace from the same values. A trace
-        # that records either one must agree, so a failure cannot move to a
-        # stage whose own trace shows it exited 0. A trace from a stage whose
-        # CLI never started records neither; any stage that ran records both.
+        # that records either one must agree, so a `command` failure cannot
+        # move to a stage whose own trace shows it exited 0. Since #464 the
+        # runner records both for any stage that ran; a stage whose CLI never
+        # started, and run_error traces from before #464, record neither (a
+        # tool-evidence failure adds effectiveReturnCode alone), so each key
+        # is checked only when present.
         trace = _load_object(run_dir / trace_name)
         for trace_key, command_value in (
             ("effectiveReturnCode", command.get("returnCode")),

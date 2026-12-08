@@ -615,8 +615,10 @@ def test_the_guard_refuses_a_walk_that_ends_elsewhere(tmp_path, monkeypatch):
     monkeypatch.setattr(
         runner, "_path_chain", lambda path: (real_walk(path)[0], (0, 0))
     )
+    open_before = sorted(os.listdir("/dev/fd"))
     with pytest.raises(runner.UnsafeRunDirError) as raised:
         runner.workspace_guard_snapshot(out_dir)
+    assert sorted(os.listdir("/dev/fd")) == open_before
     assert str(raised.value) == (
         "run directory's path does not lead to the directory the guard opened: "
         f"{out_dir}"
@@ -852,9 +854,14 @@ def test_event_redaction_cannot_keep_as_json_fails_the_stage(monkeypatch):
     assert str(raised.value) == (
         "Codex stdout line 2 is an event redaction cannot keep as JSON"
     )
-    # With nothing plain-text redaction would change, the event is kept.
+    # Plain-text redaction cannot vouch for the event (it misses a secret
+    # behind a JSON escape), so even a line it would not change fails.
     clean = json.dumps({"type": "item.completed", "note": "clean"})
-    assert runner.redact_codex_stream(clean, "stdout") == clean
+    with pytest.raises(ValueError) as raised:
+        runner.redact_codex_stream(clean, "stdout")
+    assert str(raised.value) == (
+        "Codex stdout line 1 is an event redaction cannot keep as JSON"
+    )
 
 
 @pytest.mark.parametrize(
@@ -870,6 +877,22 @@ def test_text_redaction_cannot_turn_into_an_event(monkeypatch, becomes):
     monkeypatch.setattr(runner, "redact_text", lambda _text: becomes)
     with pytest.raises(ValueError) as raised:
         runner.redact_codex_stream("not json", "stderr")
+    assert str(raised.value) == (
+        "Codex stderr line 1 is text redaction would not keep as text"
+    )
+
+
+def test_text_redaction_that_repairs_an_event_fails_the_stage():
+    """A real line: an invalid escape after a credential-shaped key is a
+    syntax error, and plain-text redaction replaces the value, which makes
+    the line a decodable event. The stage fails rather than gain an event."""
+
+    line = '{"type": "item.completed", "API_KEY":"\\q"}'
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(line)
+    json.loads(runner.redact_text(line))
+    with pytest.raises(ValueError) as raised:
+        runner.redact_codex_stream(line, "stderr")
     assert str(raised.value) == (
         "Codex stderr line 1 is text redaction would not keep as text"
     )
@@ -1078,20 +1101,30 @@ def test_rebuild_that_cannot_remove_the_stage_tree_names_what_is_left(
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root renames in any directory")
 @pytest.mark.parametrize(
-    ("parent_mode", "failed"),
+    ("parent_mode", "failed", "suffix"),
     [
-        (0o500, "Permission denied: 'run' -> '.run.stage-"),
-        (0o600, "Permission denied: 'run'"),
+        (
+            0o500,
+            "Permission denied: 'run' -> '.run.stage-",
+            "; the stage's tree is left in place at {out_dir}",
+        ),
+        (
+            0o600,
+            "Permission denied: 'run'",
+            "; the run directory could not be looked up, so anything the stage "
+            "left there is still at {out_dir}",
+        ),
     ],
     ids=["cannot-move-aside", "cannot-look-up"],
 )
 def test_rebuild_that_cannot_move_the_stage_tree_says_it_is_in_place(
-    tmp_path, monkeypatch, parent_mode, failed
+    tmp_path, monkeypatch, parent_mode, failed, suffix
 ):
     """The stage takes write (or search) permission from the run dir's
     parent, so its tree cannot be moved aside. Nothing is rebuilt, nothing
-    is made beside the run dir, and the error says the stage's tree is still
-    at the run dir's path rather than claiming a partial rebuild."""
+    is made beside the run dir, and the error says what is still at the run
+    dir's path, or that the runner could not look, rather than claiming a
+    partial rebuild."""
 
     monkeypatch.setattr(runner, "git_porcelain_lines", lambda _out_dir: [])
     out_dir = tmp_path / "run"
@@ -1114,10 +1147,77 @@ def test_rebuild_that_cannot_move_the_stage_tree_says_it_is_in_place(
     assert message.startswith(
         f"run directory could not be rebuilt: [Errno 13] {failed}"
     )
-    assert message.endswith(f"; the stage's tree is left in place at {out_dir}")
+    assert message.endswith(suffix.format(out_dir=out_dir))
     assert "partial rebuild" not in message
     assert sorted(os.listdir(tmp_path)) == ["run"]
     assert (out_dir / "planted.txt").read_text() == "x"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any directory")
+def test_rebuild_after_the_stage_removed_its_run_dir_claims_no_tree(
+    tmp_path, monkeypatch
+):
+    """The stage removes its run dir and then takes search permission from
+    the parent. The runner cannot tell what is at the path, so the error
+    says that, and does not claim the stage's tree is there."""
+
+    monkeypatch.setattr(runner, "git_porcelain_lines", lambda _out_dir: [])
+    out_dir = tmp_path / "run"
+    out_dir.mkdir()
+    (out_dir / "prompt.md").write_text("p")
+    pre = runner.workspace_guard_snapshot(out_dir)
+    try:
+        shutil.rmtree(out_dir)
+        assert runner.workspace_guard_violations(pre, out_dir, {ALLOWED})
+        tmp_path.chmod(0o600)
+        try:
+            with pytest.raises(runner.UnsafeRunDirError) as raised:
+                runner.restore_run_dir(pre, out_dir, {ALLOWED})
+        finally:
+            tmp_path.chmod(0o700)
+    finally:
+        runner.close_workspace_guard(pre)
+
+    message = str(raised.value)
+    assert "the stage's tree is left" not in message
+    assert message.endswith(
+        "; the run directory could not be looked up, so anything the stage "
+        f"left there is still at {out_dir}"
+    )
+    assert os.listdir(tmp_path) == []
+
+
+def test_rebuild_that_fails_with_another_error_names_what_is_left(
+    tmp_path, monkeypatch
+):
+    """An error that is not an OSError while rebuilding (memory, say) still
+    ends the run unsafe, removes the partial rebuild, and names the stage's
+    tree beside the run dir, rather than escaping as a traceback."""
+
+    monkeypatch.setattr(runner, "git_porcelain_lines", lambda _out_dir: [])
+    out_dir = tmp_path / "run"
+    out_dir.mkdir()
+    (out_dir / "prompt.md").write_text("p")
+    pre = runner.workspace_guard_snapshot(out_dir)
+    try:
+        (out_dir / "planted.txt").write_text("x")
+        assert runner.workspace_guard_violations(pre, out_dir, {ALLOWED})
+
+        def out_of_memory(*_args):
+            raise MemoryError("no room")
+
+        monkeypatch.setattr(runner, "_write_run_dir", out_of_memory)
+        with pytest.raises(runner.UnsafeRunDirError) as raised:
+            runner.restore_run_dir(pre, out_dir, {ALLOWED})
+    finally:
+        runner.close_workspace_guard(pre)
+
+    (aside,) = os.listdir(tmp_path)
+    assert aside.startswith(".run.stage-")
+    assert str(raised.value) == (
+        "run directory could not be rebuilt: MemoryError: no room; "
+        f"the stage's tree is left at {tmp_path / aside}"
+    )
 
 
 def test_the_poll_reads_a_last_message_only_up_to_the_read_limit(tmp_path, monkeypatch):
@@ -1130,19 +1230,25 @@ def test_the_poll_reads_a_last_message_only_up_to_the_read_limit(tmp_path, monke
     path.write_bytes(b"x" * 8)
     polled = runner._poll_plain_file(path)
     assert polled is not None and polled[0] == "x" * 8
+    # One byte over: a poll that read to EOF would return it, fast.
     with path.open("r+b") as handle:
-        handle.truncate(1 << 34)
+        handle.truncate(runner.RUN_DIR_READ_LIMIT + 1)
     assert runner._poll_plain_file(path) is None
 
     # A file that grows after the poll's fstat is cut off at the limit too.
+    # The growth is finite, so an uncapped poll fails the test, not the run.
     path.write_bytes(b"x" * 4)
-    inode = path.stat().st_ino
+    ident = (path.stat().st_dev, path.stat().st_ino)
     real_read = os.read
+    made_up = []
 
     def growing(fd, size):
         data = real_read(fd, size)
-        if data or os.fstat(fd).st_ino != inode:
+        info = os.fstat(fd)
+        if data or (info.st_dev, info.st_ino) != ident:
             return data
+        made_up.append(size)
+        assert len(made_up) <= 4, "the poll read past its limit"
         return b"y" * size
 
     with monkeypatch.context() as patch:
@@ -1156,9 +1262,9 @@ def test_the_poll_reads_a_last_message_only_up_to_the_read_limit(tmp_path, monke
     assert runner._poll_plain_file(link) is None
 
 
-@pytest.mark.parametrize("rebuild_removable", [True, False])
+@pytest.mark.parametrize("removal", ["removed", "denied", "vanishing"])
 def test_rebuild_that_fails_partway_leaves_nothing_at_the_run_dir_path(
-    tmp_path, monkeypatch, rebuild_removable
+    tmp_path, monkeypatch, removal
 ):
     """A write fails partway through the rebuild (a full disk, say). The
     rebuild goes under a temporary name and is renamed into place only when
@@ -1185,12 +1291,15 @@ def test_rebuild_that_fails_partway_leaves_nothing_at_the_run_dir_path(
             real_create(dir_fd, name, content, mode)
 
         monkeypatch.setattr(runner, "_create_file_at", disk_full)
-        if not rebuild_removable:
+        if removal != "removed":
             real_remove = runner._remove_tree_at
+            # "vanishing": an entry goes missing mid-walk (a concurrent
+            # remover), which must not read as the rebuild being gone.
+            error = PermissionError if removal == "denied" else FileNotFoundError
 
             def keep_rebuild(parent_fd, name):
                 if name.startswith(".run.build-"):
-                    raise PermissionError(1, "Operation not permitted", name)
+                    raise error(1, "cannot remove", name)
                 real_remove(parent_fd, name)
 
             monkeypatch.setattr(runner, "_remove_tree_at", keep_rebuild)
@@ -1205,7 +1314,7 @@ def test_rebuild_that_fails_partway_leaves_nothing_at_the_run_dir_path(
     assert (tmp_path / aside / "planted.txt").read_text() == "x"
     rebuilds = [name for name in names if name.startswith(".run.build-")]
     left = f"; the stage's tree is left at {tmp_path / aside}"
-    if rebuild_removable:
+    if removal == "removed":
         assert rebuilds == []
     else:
         (rebuild,) = rebuilds

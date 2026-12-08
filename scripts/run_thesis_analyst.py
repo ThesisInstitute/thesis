@@ -1530,11 +1530,12 @@ def redact_codex_stream(text: str, stream: str) -> str:
     change which a line is. A line whose decoder raises something else (an
     integer past the digit limit, which Codex copies verbatim from
     model-written tool arguments, or nesting past the stack) is an event the
-    runner cannot read. A decoded line whose value-wise redaction gives out
-    (redact_json_value, the compare or json.dumps raising) is kept only if
-    plain-text redaction would leave it as it is. A line that is a syntax
-    error must still be one once redacted. Any other line raises ValueError,
-    naming the line but not its content, and the stage fails.
+    runner cannot read. A decoded line is redacted value-wise; if that gives
+    out (redact_json_value, the compare or json.dumps raising), plain-text
+    redaction cannot stand in, since it misses a secret behind a JSON escape.
+    A line that is a syntax error must still be one once redacted. Any other
+    line raises ValueError, naming the line but not its content, and the
+    stage fails.
     """
     if not text:
         return text
@@ -1565,10 +1566,9 @@ def redact_codex_stream(text: str, stream: str) -> str:
             if value != payload:
                 lines[index] = json.dumps(value)
         except (ValueError, RecursionError) as exc:
-            if redact_text(line) != line:
-                raise ValueError(
-                    f"{where} is an event redaction cannot keep as JSON"
-                ) from exc
+            raise ValueError(
+                f"{where} is an event redaction cannot keep as JSON"
+            ) from exc
     return "\n".join(lines)
 
 
@@ -2005,13 +2005,15 @@ def enforce_ticket_codex_stream_binding(
 # dir's parent, which the runner opened before the stage, and refuses to
 # follow a link, so a link the stage planted (anywhere below the run dir, or
 # in place of it) is never written, removed or chmodded through. The
-# moved-aside tree is then removed the same way. When the run dir cannot be
-# rebuilt (the path to it changed, or the stage's tree cannot be removed),
-# the runner writes nothing more and exits without a manifest
-# (UnsafeRunDirError). The violations name each path; the agent's bytes are not
-# kept. Without the rebuild a failed run's own directory failed custody and
-# the publisher's file inventory, and one such run refused the whole batch.
-# The rest of the checkout is the operator's and is never touched.
+# moved-aside tree is then removed the same way, and with it anything the
+# stage moved into the run dir from elsewhere. When the run dir cannot be
+# rebuilt (the path to it changed, an artifact cannot be restored, a write
+# fails, or the stage's tree cannot be moved aside or removed), the runner
+# writes nothing more and exits without a manifest (UnsafeRunDirError). The
+# violations name each path; the agent's bytes are not kept. Without the
+# rebuild a failed run's own directory failed custody and the publisher's
+# file inventory, and one such run refused the whole batch. The rebuild
+# touches nothing outside the run dir's path and the names beside it.
 
 # A regular file larger than this is fingerprinted by size and mode only.
 RUN_DIR_READ_LIMIT = 256 * 1024 * 1024
@@ -2582,9 +2584,12 @@ def restore_run_dir(
 
     The stage's tree is moved aside first. The rebuild is then written under
     a temporary name and renamed into place, so once the stage's tree is
-    aside the run dir's path holds either the whole rebuild or nothing.
-    Raises UnsafeRunDirError when it cannot rebuild, naming what is left:
-    the caller must then write nothing more into the run dir.
+    aside the run dir's path holds either nothing or the whole rebuild (the
+    runner's pre-stage artifacts and the stage's plain last message). Raises
+    UnsafeRunDirError when it cannot rebuild: the caller must then write
+    nothing more into the run dir. Once the rebuild has started, the error
+    names what is left; a refusal before it (the path changed, an artifact
+    cannot be restored) moves nothing, so the stage's tree stays at the path.
     """
     parent_fd = pre["parentFd"]
     name = pre["runName"]
@@ -2600,7 +2605,9 @@ def restore_run_dir(
     token = secrets.token_hex(8)
     aside_name = f".{name}.stage-{token}"
     build_name = f".{name}.build-{token}"
-    in_place = True  # what the stage left still sits at the run dir's path
+    # What the stage left at the run dir's path: "unknown" until a lookup
+    # says, then "here", "none", or "moved" once it is aside.
+    at_path = "unknown"
     aside: str | None = None
     rebuild: str | None = None
     installed = False
@@ -2611,11 +2618,13 @@ def restore_run_dir(
             )
         except FileNotFoundError:
             info = None
-            in_place = False
+            at_path = "none"
+        else:
+            at_path = "here"
         if info is not None:
             os.rename(name, aside_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
             aside = aside_name
-            in_place = False
+            at_path = "moved"
         kept = (
             _stage_outputs_at(parent_fd, aside, allowed_new)
             if aside is not None and info is not None and stat.S_ISDIR(info.st_mode)
@@ -2629,14 +2638,19 @@ def restore_run_dir(
         installed = True
         if aside is not None:
             _remove_tree_at(parent_fd, aside)
-    except OSError as exc:
+    except Exception as exc:
         # Name what is left beside the run dir: the operator must remove it
         # before anything adds the date folder wholesale.
         left = ""
         if rebuild is not None and not _removed_at(parent_fd, rebuild):
             left += f"; a partial rebuild is left at {out_dir.parent / rebuild}"
-        if in_place:
+        if at_path == "here":
             left += f"; the stage's tree is left in place at {out_dir}"
+        elif at_path == "unknown":
+            left += (
+                "; the run directory could not be looked up, so anything the "
+                f"stage left there is still at {out_dir}"
+            )
         elif aside is not None and _exists_at(parent_fd, aside):
             left += f"; the stage's tree is left at {out_dir.parent / aside}"
         headline = (
@@ -2644,7 +2658,10 @@ def restore_run_dir(
             if installed
             else "run directory could not be rebuilt"
         )
-        raise UnsafeRunDirError(f"{headline}: {exc}{left}") from exc
+        detail = (
+            str(exc) if isinstance(exc, OSError) else f"{type(exc).__name__}: {exc}"
+        )
+        raise UnsafeRunDirError(f"{headline}: {detail}{left}") from exc
     except BaseException:
         if rebuild is not None:
             _removed_at(parent_fd, rebuild)
