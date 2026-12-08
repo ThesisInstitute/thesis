@@ -709,9 +709,10 @@ def step_sd(history: Sequence[float]) -> float | None:
     and later rounds once from the exact value. The site's float arithmetic
     adds rounding error, which grows when the changes' mean is large next to
     their spread and when its squares or their sum underflow or overflow.
-    It raises when a change or the statistic overflows a float.
-    Like targetNormalizationScale, it gives no scale for
-    fewer than 3 prints or for one at or below the relative floor.
+    Like targetNormalizationScale, it gives no scale for fewer than 3 prints.
+    With 3 or more, it raises when a change or the statistic overflows a
+    float, and otherwise gives no scale for one at or below the relative
+    floor.
     """
 
     if len(history) < 3:

@@ -15,27 +15,27 @@ one-step changes or one of its fallbacks (see ``standardization``), and
 ``y_grid`` the increment the prints are reported on, inferred from their
 decimal places unless the caller gives one (0 turns the built-in programs'
 rounding term off and drops the grid from the scale's threshold and fallback;
-an inferred grid is 0 once the prints need 324 decimal places, as
-``[0.0, 5e-324, 1e-323]`` do). A program must expose a finite scalar output
-named ``y_next``, in raw units, and should define it in generated quantities as
-one draw from the next print's posterior predictive distribution. The builder
-checks the output's name, shape and finite draws, and refuses a ``y_next``
-declared in parameters, which the R-hat check would skip. A program must be one
-file: the builder and replay refuse any ``#include``, even in a comment, so a
-candidate's JSON carries the whole program. The built-in programs fit ``y_std``
-under fixed priors. Multiplying the history and grid by a power of two
-multiplies a history- or grid-derived ``y_scale`` by the same factor when both
-calculations stay in the normal floating-point range, including intermediate
-arithmetic. For the histories sampled in the tests, rescaling the history and
-an explicit grid by a power of two with the same seed rescaled every unrounded
-predictive quantile exactly. With the grid held fixed, an exact translation
-preserves ``y_scale`` when ``1e-12 * max_abs_print <= 1e-6 * grid`` holds in
-floating-point arithmetic before and after the shift. Otherwise the scale's
-noise threshold grows with the largest absolute print, so a shift can change
-which rule sets the scale, and with it the forecast's width. When the shifted
-prints aren't exact in floating point, the shift changes their float error,
-which can carry a deviation near the threshold across it, and the sampler can
-amplify even a tiny change into differences of Monte Carlo size.
+an inferred grid can be 0, as for ``[0.0, 5e-324, 1e-323]``). A program must
+expose a finite scalar output named ``y_next``, in raw units, and should define
+it in generated quantities as one draw from the next print's posterior
+predictive distribution. The builder checks the output's name, shape and finite
+draws, and refuses a ``y_next`` declared in parameters, which the R-hat check
+would skip. A program must be one file: the builder and replay refuse any
+``#include``, even in a comment, so a candidate's JSON carries the whole
+program. The built-in programs fit ``y_std`` under fixed priors. Multiplying
+the history and grid by a power of two multiplies a history- or grid-derived
+``y_scale`` by the same factor when both calculations stay in the normal
+floating-point range, including intermediate arithmetic. For the histories
+sampled in the tests, rescaling the history and an explicit grid by a power of
+two with the same seed rescaled every unrounded predictive quantile exactly.
+With the grid held fixed, an exact translation preserves ``y_scale`` when
+``1e-12 * max_abs_print <= 1e-6 * grid`` holds in floating-point arithmetic
+before and after the shift. Otherwise the scale's noise threshold grows with
+the largest absolute print, so a shift can change which rule sets the scale,
+and with it the forecast's width. When the shifted prints aren't exact in
+floating point, the shift changes their float error, which can carry a
+deviation near the threshold across it, and the sampler can amplify even a tiny
+change into differences of Monte Carlo size.
 
 Official prints are rounded, and rounded series repeat a print often.
 Repeated prints can make a Student-t likelihood favor scales near zero and
