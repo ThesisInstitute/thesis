@@ -1,11 +1,11 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-07",
+  "asOf": "2026-12-08",
   "run": {
     "logAvailable": true,
     "completed": false,
     "loopCompleted": true,
-    "error": "LedgerProposalError  append gate did not complete for PolicyEngine/chronicle 467 after 150.0 of 150 allowed minutes  no verdict yet (Trusted base append gate  only skipped twins so far)"
+    "error": "ledger_release_chain.ReleaseChainError  RFC 3161 receipt is not granted for /tmp/thesis-ledger-proposal-sinrsg0t/releases/manifests/0036-a0891d31c16031af.freetsa.tsr   'Status  Rejected.'"
   },
   "targets": {
     "ons.labour.claimant_count.2026_06.first_print": {
@@ -859,8 +859,16 @@
       "state": "resolved_this_run",
       "code": "RESOLVED_BUT_RUN_FAILED",
       "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
+    },
+    "usda.fns.snap.persons.july_2026": {
+      "forecastSlug": "snap-participation-july-2026",
+      "resolutionDate": "2026-12-07",
+      "state": "no_route",
+      "code": "NO_ROUTE_GENERIC_URL",
+      "reason": "The resolver has no route for this target's reference. The target was registered with a generic source link rather than a resolver binding.",
+      "registration": "series fns.snap.total_persons"
     }
   },
-  "generatedAtUtc": "2026-12-07T00:04:45Z",
-  "workflowRun": "47704164105"
+  "generatedAtUtc": "2026-12-08T03:15:35Z",
+  "workflowRun": "47976694873"
 }
