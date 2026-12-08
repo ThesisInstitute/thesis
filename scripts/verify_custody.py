@@ -686,6 +686,8 @@ def _stage_commands(
             isinstance(item, str) for item in recorded
         ):
             raise CustodyError("command.json workspaceMutations must be a string list")
+        if type(command.get("timedOut", False)) is not bool:
+            raise CustodyError("command.json timedOut must be a boolean")
         stages.append((prefix, command, recorded))
     return stages
 
@@ -741,10 +743,12 @@ def _verify_stage_record(
     workspaceHygiene, when present, is exactly the stages' recorded
     mutations. A failure recorded before parsing carries the last stage's
     exit status in error.command; any other run parsed, so its last stage
-    exited 0. A recorded exit is an int, and a stage that ran a process
-    always records one. Every
-    custody-rooted analyst record met these rules when they were added (471
-    runs on main, 2026-11-18).
+    exited 0. In every phase, a recorded exit is an int, a stage that ran a
+    process always records one, a recorded timeout is a boolean, and a codex
+    stage's native trace agrees with both. Every custody-rooted analyst
+    record met these rules when they were added (471 runs on main,
+    2026-11-18; the timeout, trace and every-phase rules over their 1,117
+    stage records on 2026-12-08).
     """
 
     stages = _stage_commands(run_dir, entries)
@@ -784,14 +788,17 @@ def _verify_stage_record(
         )
     if declared_phase in PRE_PARSE_FAILURE_PHASES:
         return_code = last.get("returnCode")
+        recorded_exit = (
+            "returnCode" in last or last.get("backend") in RETURN_CODE_BACKENDS
+        )
         expected = (
             {"returnCode": return_code, "timedOut": last.get("timedOut", False)}
-            if type(return_code) is int
+            if recorded_exit
             else None
         )
-        if canonical_bytes(manifest["error"].get("command")) != canonical_bytes(
-            expected
-        ):
+        if (recorded_exit and type(return_code) is not int) or canonical_bytes(
+            manifest["error"].get("command")
+        ) != canonical_bytes(expected):
             raise CustodyError(
                 f"{declared_phase}-failure error disagrees with its last "
                 "invocation stage"
@@ -805,6 +812,27 @@ def _verify_stage_record(
         # is always an int, and a process backend always records one; a
         # response file or mock records none.
         raise CustodyError("a parsed run's last invocation stage exited nonzero")
+    present = {str(entry["path"]) for entry in entries}
+    for prefix, command, _recorded in stages:
+        trace_name = f"{prefix}codex_trace.json"
+        if command.get("backend") != "codex" or trace_name not in present:
+            continue
+        # The runner writes a codex stage's exit and timeout into its
+        # command.json and its native trace from the same values. A trace
+        # that records either one must agree, so a failure cannot move to a
+        # stage whose own trace shows it exited 0 (a run_error trace records
+        # neither).
+        trace = _load_object(run_dir / trace_name)
+        for trace_key, command_value in (
+            ("effectiveReturnCode", command.get("returnCode")),
+            ("timedOut", command.get("timedOut", False)),
+        ):
+            if trace_key in trace and canonical_bytes(
+                trace[trace_key]
+            ) != canonical_bytes(command_value):
+                raise CustodyError(
+                    f"{trace_name} disagrees with its command.json exit"
+                )
 
 
 def _verify_cells_activity(

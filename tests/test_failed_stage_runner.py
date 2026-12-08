@@ -448,15 +448,18 @@ def test_failed_stage_is_a_failed_trace_the_publisher_retains(
     _publish_one(monkeypatch, staged, manifest, ok=False)
 
 
-def test_run_dir_whose_path_changed_ends_with_no_record(tmp_path):
-    """The stage swaps the run dir's parent for a link elsewhere. The runner
-    cannot put the run dir back where its path leads, so it writes nothing
-    more anywhere and exits 1 with no manifest."""
+@pytest.mark.parametrize("target", ["elsewhere", "moved"])
+def test_run_dir_whose_path_changed_ends_with_no_record(tmp_path, target):
+    """The stage swaps the run dir's parent for a link: elsewhere, or back to
+    the directory it just moved, which the guard still holds. Either way the
+    path no longer runs through the entries it did before the stage, so the
+    runner writes nothing more anywhere and exits 1 with no manifest."""
 
     out_dir = tmp_path / "day" / "run"
     elsewhere = tmp_path / "elsewhere"
     (elsewhere / "run").mkdir(parents=True)
     (elsewhere / "run" / "keep.txt").write_text("untouched")
+    link_target = elsewhere if target == "elsewhere" else tmp_path / "moved"
     env = _codex_env(
         tmp_path,
         [
@@ -464,7 +467,7 @@ def test_run_dir_whose_path_changed_ends_with_no_record(tmp_path):
             "day = last_message.parent.parent",
             "def swap():",
             "    day.rename(day.with_name('moved'))",
-            f"    day.symlink_to({str(elsewhere)!r})",
+            f"    day.symlink_to({str(link_target)!r})",
             "atexit.register(swap)",
         ],
     )
@@ -595,6 +598,42 @@ def test_undecodable_agent_output_is_a_parse_failure_the_publisher_retains(
     assert manifest["error"]["phase"] == "parse"
     assert manifest["error"]["message"].startswith(messages), manifest["error"]
     assert (out_dir / "raw_response.txt").stat().st_size > 0
+    verification = verify_run(out_dir)
+    assert verification.inventory_status == "complete"
+    assert verification.run_succeeded is False
+    _publish_one(monkeypatch, staged, manifest, ok=False)
+
+
+def test_codex_event_the_decoder_cannot_represent_is_a_command_failure(
+    tmp_path, monkeypatch
+):
+    """Codex copies model-written MCP tool arguments into its events
+    verbatim, so an integer past Python's digit limit can reach the event
+    stream. The stage fails, as before redaction learned to pass the line,
+    rather than crash with no record, and the stream custody would decode
+    again is not kept."""
+
+    digits = "1" * 5000
+    event = (
+        '{"type": "item.started", "item": {"id": "call-1", "type": '
+        '"mcp_tool_call", "server": "thesis_tool_evidence", "tool": "calculate", '
+        '"arguments": {"inputs": {"a": ' + digits + '}}, "status": "in_progress"}}'
+    )
+    staged = tmp_path / "staged"
+    out_dir = staged / RUN_RELATIVE
+    env = _codex_env(tmp_path, [f"print({event!r}, flush=True)"])
+    completed = _run(out_dir, ["--codex-model", "test-model"], env)
+    assert completed.returncode == 1, completed.stderr[-2000:]
+    assert "Traceback" not in completed.stderr
+
+    manifest = json.loads((out_dir / "manifest.json").read_text())
+    assert manifest["ok"] is False
+    assert manifest["cellsPath"] is None
+    assert manifest["error"]["phase"] == "command"
+    assert manifest["error"]["message"] == "agent command exited 1"
+    assert json.loads((out_dir / "command.json").read_text())["returnCode"] == 1
+    kept = [path for path in out_dir.iterdir() if path.is_file()]
+    assert not [path.name for path in kept if digits.encode() in path.read_bytes()]
     verification = verify_run(out_dir)
     assert verification.inventory_status == "complete"
     assert verification.run_succeeded is False
@@ -1356,7 +1395,40 @@ def _earlier_stage_failed(out_dir, _manifest, artifacts, _refs):
     artifacts["draft_command.json"] = command
 
 
+def _timed_out_not_boolean(out_dir, manifest, artifacts, _refs):
+    command = json.loads((out_dir / "command.json").read_text())
+    command["timedOut"] = "yes"
+    artifacts["command.json"] = command
+    manifest["error"]["command"]["timedOut"] = "yes"
+    artifacts["error.json"] = manifest["error"]
+
+
+def _trace_shows_exit_0(out_dir, _manifest, artifacts, _refs):
+    trace = json.loads((out_dir / "codex_trace.json").read_text())
+    trace["effectiveReturnCode"] = 0
+    artifacts["codex_trace.json"] = trace
+
+
 _NO_RETURN_CODE = object()
+
+
+def _pre_parse_exit(value: Any, name: str):
+    """A pre-parse failure whose last stage's exit is rewritten to ``value``
+    (or dropped), with error.command null to match: custody once accepted
+    that pair for any exit that was not an int."""
+
+    def edit(out_dir, manifest, artifacts, _refs):
+        command = json.loads((out_dir / "command.json").read_text())
+        if value is _NO_RETURN_CODE:
+            command.pop("returnCode", None)
+        else:
+            command["returnCode"] = value
+        artifacts["command.json"] = command
+        manifest["error"]["command"] = None
+        artifacts["error.json"] = manifest["error"]
+
+    edit.__name__ = f"pre_parse_{name}"
+    return edit
 
 
 def _last_stage_exit(value: Any, name: str, backend: str | None = None):
@@ -1519,6 +1591,29 @@ FORGERIES = [
         )
         for backend in ("mock", "response_file")
     ],
+    *[
+        # The same holds before parsing: a codex stage records an int exit,
+        # and error.command copies it.
+        (
+            "workspace_hygiene",
+            _pre_parse_exit(value, name),
+            "workspace_hygiene-failure error disagrees with its last invocation "
+            "stage",
+        )
+        for value, name in [
+            ("2", "exit_string"),
+            (True, "exit_true"),
+            (_NO_RETURN_CODE, "exit_missing"),
+        ]
+    ],
+    ("command", _timed_out_not_boolean, "command.json timedOut must be a boolean"),
+    (
+        # A failure moved onto a stage whose own native trace shows it
+        # exited 0.
+        "guarded_exit",
+        _trace_shows_exit_0,
+        "codex_trace.json disagrees with its command.json exit",
+    ),
 ]
 
 

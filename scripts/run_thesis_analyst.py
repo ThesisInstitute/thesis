@@ -1500,7 +1500,8 @@ def redact_stream_line(line: str) -> str:
     # Agent output: an integer past Python's digit limit is a plain
     # ValueError, and nesting past the decoder's stack a RecursionError.
     # Either is just a line that is not JSON the runner can redact
-    # value-wise.
+    # value-wise. In a Codex event stream, the codex stage then fails on
+    # the same line when it parses the events.
     try:
         payload = json.loads(stripped)
         redacted = redact_json_value(payload)
@@ -2168,6 +2169,7 @@ def workspace_guard_snapshot(out_dir: pathlib.Path) -> dict[str, Any]:
         return {
             "parentFd": parent_fd,
             "parentId": _identity(os.fstat(parent_fd)),
+            "parentChain": _path_chain(out_dir.parent),
             "runName": out_dir.name,
             "runId": _identity(info),
             "outDirMode": entry[1],
@@ -2190,10 +2192,33 @@ def close_workspace_guard(pre: dict[str, Any] | None) -> None:
         os.close(fd)
 
 
+def _path_chain(path: pathlib.Path) -> list[tuple[int, int, int]]:
+    """Each component of path as lstat sees it, root first, following no link.
+
+    A link that was there before the stage (macOS /tmp, say) stays in the
+    chain; a component the stage renamed or replaced, even with a link back
+    to the same directory, changes it.
+    """
+    absolute = pathlib.Path(os.path.abspath(path))
+    chain = []
+    for component in (*reversed(absolute.parents), absolute):
+        info = os.lstat(component)
+        chain.append((*_identity(info), stat.S_IFMT(info.st_mode)))
+    return chain
+
+
 def _parent_unchanged(pre: dict[str, Any], out_dir: pathlib.Path) -> bool:
-    """Whether the run dir's path still leads to the parent the guard holds."""
+    """Whether the run dir's path still leads to the parent the guard holds.
+
+    Every component must be the entry it was before the stage: a path the
+    stage re-routed through a new link fails even when the link leads back
+    to the directory the guard holds.
+    """
     try:
-        return _identity(os.stat(out_dir.parent)) == pre["parentId"]
+        return (
+            _identity(os.stat(out_dir.parent)) == pre["parentId"]
+            and _path_chain(out_dir.parent) == pre["parentChain"]
+        )
     except OSError:
         return False
 
@@ -2715,6 +2740,19 @@ def _run_codex_agent_command(
     finally:
         close_workspace_guard(guard_pre)
 
+    parsed: dict[str, Any] = {}
+    if run_error is None:
+        # Redaction passes a line Python's decoder cannot represent as text,
+        # and parse_codex_jsonl skips only JSONDecodeError. An integer past
+        # the digit limit, which Codex copies verbatim from model-written
+        # tool arguments, raises a plain ValueError here. The stage then
+        # failed, as it did before redaction learned to pass the line, and
+        # its event stream, which custody would decode again, is not kept.
+        try:
+            parsed = parse_codex_jsonl(stdout_text, stderr_text)
+        except (ValueError, RecursionError) as exc:
+            run_error = exc
+
     if run_error is not None:
         finished_at = utc_now()
         # Only a CLI that never started is "not found"; a stage that ran and
@@ -2755,7 +2793,6 @@ def _run_codex_agent_command(
         }
 
     finished_at = utc_now()
-    parsed = parse_codex_jsonl(stdout_text, stderr_text)
     final_text = parsed["lastAssistantText"] or parsed["assistantText"]
     last_message_text = ""
     if last_message_file.exists():

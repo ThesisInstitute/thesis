@@ -141,10 +141,15 @@ aside, makes a fresh one, and writes back the runner's own artifacts and the
 stage's last message if that is a plain file. Every step works relative to the
 run directory's parent, which the runner opened before the stage, and refuses
 to follow a link. A link the stage planted, below the run directory or in its
-place, is therefore never written, removed or chmodded through. If the run
-directory cannot be rebuilt (the path to it changed, or the stage left a tree
-the runner cannot remove), the runner writes nothing more and exits 1 with no
-manifest. The violations name each path; the agent's bytes are not kept. The
+place, is therefore never written, removed or chmodded through. The guard also
+records each component of the path to the run directory's parent as `lstat`
+sees it, so a stage that renames a component, even one it replaces with a link
+back to the same directory, changes the path. If the run directory cannot be
+rebuilt (the path to it changed, a write while rebuilding failed, or the stage
+left a tree the runner cannot remove), the runner writes nothing more and exits
+1 with no manifest. A rebuild that fails partway leaves a run directory holding
+only some of the runner's own pre-stage artifacts, never a manifest. The
+violations name each path; the agent's bytes are not kept. The
 rest of the checkout is the operator's and is never touched. Custody inventory
 v2 independently rejects unreferenced files at promotion. Ladder modes keep
 their sealed contracts and do not gain the prompt note; the flag is for
@@ -203,7 +208,7 @@ agent's output is parsed, in this precedence:
 | --- | --- |
 | `tool_evidence` | A stage's tool evidence failed replay or native binding ([tool evidence](tool-evidence.md)). |
 | `workspace_hygiene` | A guarded stage mutated the workspace. |
-| `command` | A stage exited nonzero, timed out (a Codex stage only when it produced no output), could not start, or was refused by the ticket stream binding. In a reviewed run, the message names the stage that failed: draft forecaster, pre-submit reviewer, or revision forecaster. |
+| `command` | A stage exited nonzero, timed out (a Codex stage only when it produced no output), could not start, or was refused by the ticket stream binding. A Codex stage also fails when its event stream holds a line Python cannot decode (an integer past its digit limit, which Codex copies from model-written tool arguments); that stage's events are not kept. In a reviewed run, the message names the stage that failed: draft forecaster, pre-submit reviewer, or revision forecaster. |
 | `parse` | The output holds no JSON cells, an empty payload, numbers custody cannot encode, JSON Python cannot decode (an integer past its digit limit, nesting past its stack), or JSON nested more than 200 levels deep. |
 
 These records keep the prompt, the artifacts of every stage that ran, and
@@ -218,7 +223,9 @@ A run ends with no record only when the runner cannot write one into its run
 directory:
 
 - The guard cannot rebuild the run directory: the path to it changed during
-  the stage, or the stage left a tree the runner cannot remove. The runner
+  the stage, a write while rebuilding failed (a full disk, or an ACL the stage
+  left on the parent), or the stage left a tree the runner cannot remove. The
+  runner
   writes nothing more and prints `run directory unsafe after agent stage: …`;
   the message names any stage tree left beside the run directory.
 - The guard cannot fingerprint the run directory before a guarded stage: an
@@ -230,8 +237,11 @@ directory:
   prints `run directory I/O failed: …`, naming the file, and leaves what it
   had already written.
 
-In each case it exits 1 with no manifest, and a trusted publication refuses the
-batch (`result N lacks a registration-bound manifest`). A stage can always
+In each case it exits 1 and prints no manifest, so the batch records none and a
+trusted publication refuses it (`result N lacks a registration-bound
+manifest`). A write that fails partway can leave `custody_root.json` and a
+truncated `manifest.json` in the run directory; no publication stages them,
+because the batch never names that run. A stage can always
 force this, so it is a refusal, never a validator-status mismatch. A stage that
 only hides file attributes from the runner (an inherited ACL denying
 `readattr`), or makes the tool-evidence spool in `TMPDIR` undeletable, does not
@@ -257,18 +267,24 @@ carries post-parse artifacts. It holds every analyst record to its stage
   `tool_evidence`, which ranks above it. `workspaceHygiene`, when present, is
   exactly the stages' recorded mutations.
 - A pre-parse failure's `error.command` is the last stage's return code and
-  timeout flag.
+  timeout flag, and is null only when that stage ran no process and recorded
+  no exit.
 - A `command` failure's last stage exited nonzero. A `workspace_hygiene`
   failure recorded at least one mutation.
-- Any other run parsed its output, so its last stage exited 0. A recorded
-  return code is an int, and a stage that ran a process (`codex` or
-  `external_command`) always records one; a response file or mock records
-  none.
+- Any other run parsed its output, so its last stage exited 0.
+- In every stage of every phase, a recorded return code is an int, and a
+  stage that ran a process (`codex` or `external_command`) always records one;
+  a response file or mock records none. A recorded timeout flag is a boolean.
+  A Codex stage's native trace (`codex_trace.json`) records the same exit and
+  timeout flag as its `command.json`.
 
 So a workspace mutation cannot be relabelled as `command` or `parse`, no
-failure can be moved to a stage that did not fail, and a failed stage cannot
-be presented as one that parsed. Custody does not check `error.message`, the
-runner's description of the failure. Custody cannot tell a
+failure can be moved to a stage whose own records show it exited 0, and a
+failed stage cannot be presented as one that parsed. Nothing outside the run
+directory binds a failed run's stage records, so a forger who rewrites all of
+a stage's records and reseals the custody root can still move its failure, for
+example by cutting a reviewed run back to its draft. Custody does not check
+`error.message`, the runner's description of the failure. Custody cannot tell a
 `command` failure from a `parse` failure whose stage also exited nonzero:
 records from before these rules (2026-11-18) have that shape. It does not
 check whether a `tool_evidence` label matches the stage's evidence beyond
