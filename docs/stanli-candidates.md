@@ -57,7 +57,7 @@ not declare:
 | `N` | number of prints (at least 3; `stanli-ar1-diff-t` needs 4) |
 | `y` | the raw history |
 | `y_loc` | the last print |
-| `y_scale` | a robust scale of the one-step changes. Use `1.4826 × MAD` (their median absolute deviation) when that product exceeds `1.4826 × threshold` in floating-point arithmetic. Otherwise, use `√(π/2) × mean absolute deviation` when the unscaled mean absolute deviation exceeds the threshold. If neither check passes, use the absolute first change, then a positive grid, then 1. The threshold is `max(1e-6 * y_grid, 1e-12 * max_abs_print)` in floating-point arithmetic. It is meant to keep float error in equal decimal changes from making either deviation count when its exact value is 0. When the threshold rounds to 0 or to the smallest positive float, which happens when no print exceeds about 7.4e-312 in absolute value and the grid, given or inferred, is below about 7.4e-318, float error can make even such a deviation count. At larger scales too, float error can push a deviation just under the threshold over it: `[100000.123456, 100000.1234562, 100000.1234562]` has an exact MAD of 1e-7, under its threshold of about 1.000001e-7, but a float MAD above it. The absolute first change has no threshold, so a computed history such as `[0.3, 0.1 + 0.2, 0.1 + 0.2]` takes its float error, about 5.6e-17, as `y_scale`. The builder refuses a history when one of its changes overflows a float or when float overflow makes `y_scale` infinite |
+| `y_scale` | a robust scale of the one-step changes. Use `1.4826 × MAD` (their median absolute deviation) when that product exceeds `1.4826 × threshold` in floating-point arithmetic. Otherwise, use `√(π/2) × mean absolute deviation` when the unscaled mean absolute deviation exceeds the threshold. If neither check passes, use the absolute first change, then a positive grid, then 1. The threshold is `max(1e-6 * y_grid, 1e-12 * max_abs_print)` in floating-point arithmetic. It is meant to keep float error in equal decimal changes from making either deviation count when its exact value is 0. When the threshold rounds to 0 or to the smallest positive float, which happens when no print exceeds about 7.4e-312 in absolute value and the grid, given or inferred, is below about 7.4e-318, float error can make even such a deviation count. At larger scales too, float error can push a deviation just under the threshold over it: `[100000.123456, 100000.1234562, 100000.1234562]` has an exact MAD of 1e-7, under its threshold of about 1.000001e-7, but a float MAD above it. The absolute first change has no threshold, so a computed history such as `[0.3, 0.1 + 0.2, 0.1 + 0.2]` takes its float error, about 5.6e-17, as `y_scale`. The builder refuses a history when one of its changes overflows a float or when float overflow makes `y_scale` infinite, for the history or, with walk-forward scoring, for any prefix it scores |
 | `y_std` | `(y - y_loc) / y_scale`. Before each fit, walk-forward fits included, the builder refuses the fit's history when its `y_std` overflows a float, as when a print's distance from the last one does |
 | `y_grid` | the rounding step of the prints (see [Reporting grid](#reporting-grid)) |
 
@@ -259,13 +259,15 @@ real time:
   computes on the ledger's history. As the site does, it leaves normalized CRPS
   out when that scale is at or below 1e-12 times the window's largest absolute
   print. The script computes the statistic with `statistics.stdev`, which on
-  Python 3.11 and later rounds once from the exact value, while the site uses
-  float arithmetic, so the two can differ by the site's rounding error. That
-  error grows when the changes' mean is large next to their spread (for
-  `[-1000000, 0, 1000000.000008]` the two differ in the 10th significant
-  digit) and when the site's squares or their sum underflow or overflow. When
-  a window of 3 or more prints has a change or statistic that overflows a
-  float, `step_sd` raises, while the site gives no scale.
+  Python 3.11 and later rounds the exact SD of the float changes once, while
+  the site uses float arithmetic, so the two can differ by the site's rounding
+  error. That error grows when the changes' mean is large next to their
+  spread (for `[-1000000, 0, 1000000.000008]` the two differ in the 10th
+  significant digit) and when some of the site's squares underflow. The site
+  gives no scale when its squares or their sum overflow or all underflow to 0,
+  as for `[0, 2e154, 0, 2e154]` and `[0, 1e-170, 0, 1e-170]`, where `step_sd`
+  gives one. When a window of 3 or more prints has a change or statistic that
+  overflows a float, `step_sd` raises, while the site gives no scale.
 - Each target's sampler seeds derive from its series and period.
 - The script bootstraps the 95% intervals by resampling whole series.
 
