@@ -705,7 +705,10 @@ def step_sd(history: Sequence[float]) -> float | None:
     """The sample SD of the window's one-step changes, or None.
 
     This is the statistic the site's ledgerStepDispersion computes, applied to
-    the training window. Like targetNormalizationScale, it gives no scale for
+    the training window, but computed exactly. The site's float arithmetic
+    can differ in the last bit, and it underflows the squares of deviations
+    below about 1e-154 and overflows those of deviations above about 1e154.
+    Like targetNormalizationScale, it gives no scale for
     fewer than 3 prints or for one at or below the relative floor.
     """
 

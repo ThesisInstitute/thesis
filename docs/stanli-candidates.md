@@ -57,7 +57,7 @@ not declare:
 | `N` | number of prints (at least 3; `stanli-ar1-diff-t` needs 4) |
 | `y` | the raw history |
 | `y_loc` | the last print |
-| `y_scale` | a robust scale of the one-step changes. Use `1.4826 × MAD` (their median absolute deviation) when that product exceeds `1.4826 × threshold` in floating-point arithmetic. Otherwise, use `√(π/2) × mean absolute deviation` when the unscaled mean absolute deviation exceeds the threshold. If neither check passes, use the absolute first change, then a positive grid, then 1. The threshold is `max(1e-6 * y_grid, 1e-12 * max_abs_print)` in floating-point arithmetic, so float error in equal decimal changes can't make either deviation count. The absolute first change has no threshold, so a computed history such as `[0.3, 0.1 + 0.2, 0.1 + 0.2]` takes its float error, about 5.6e-17, as `y_scale` |
+| `y_scale` | a robust scale of the one-step changes. Use `1.4826 × MAD` (their median absolute deviation) when that product exceeds `1.4826 × threshold` in floating-point arithmetic. Otherwise, use `√(π/2) × mean absolute deviation` when the unscaled mean absolute deviation exceeds the threshold. If neither check passes, use the absolute first change, then a positive grid, then 1. The threshold is `max(1e-6 * y_grid, 1e-12 * max_abs_print)` in floating-point arithmetic. It is meant to keep float error in equal decimal changes from making either deviation count. When it rounds to 0 or to the smallest positive float, which happens when no print exceeds about 7.4e-312 in absolute value and the grid, given or inferred, is below about 7.4e-318, float error can make a deviation count. The absolute first change has no threshold, so a computed history such as `[0.3, 0.1 + 0.2, 0.1 + 0.2]` takes its float error, about 5.6e-17, as `y_scale`. The builder refuses a history whose changes, or the arithmetic that computes `y_scale` from them, overflow a float |
 | `y_std` | `(y - y_loc) / y_scale` |
 | `y_grid` | the rounding step of the prints (see [Reporting grid](#reporting-grid)) |
 
@@ -83,7 +83,7 @@ candidate id, which hashes the target, the model, the last period and the
 history's length but not its values, so a rescaling keeps it. With the grid held fixed, an exact translation preserves `y_scale` when
 `1e-12 * max_abs_print <= 1e-6 * grid` holds in floating-point arithmetic before
 and after the shift. Otherwise the threshold grows with the largest absolute
-print, so a shift can change which fallback sets `y_scale`, and with it the
+print, so a shift can change which rule sets `y_scale`, and with it the
 forecast's width, even when every print and change stays exact. The threshold
 applies to the median and mean absolute deviations, not to each change: with a
 grid of 0.1, `[0, 0, 1]` has a `y_scale` of 0.7413, and shifted by 1e12 its
@@ -93,9 +93,10 @@ that threshold of 0.55. Most decimal prints are not exact: a shift changes their
 float error, and the sampler can amplify that into quantile differences of Monte
 Carlo size. `tests/test_stan_candidates.py` checks both examples on both sides
 of the threshold. For the histories sampled in the tests,
-shifts of up to 1,000 on a 1/8 grid translate the predictive quantiles up to
-floating-point error. Separate tests preserve `y_scale` up to floating-point
-error for the sampled histories of tenths and shifts up to 100,000.
+shifts of up to 1,000 on a 1/8 grid translate the predictive quantiles to
+within `1e-9 * (1 + |quantile| + |shift|)`. Separate tests preserve `y_scale`
+to a relative 1e-9 for histories of tenths at a grid of 0.1, under sampled
+shifts of up to 100,000 and fixed shifts of 100, 1,000 and 1,000,000.
 
 ## Reporting grid
 
@@ -254,7 +255,11 @@ real time:
   window's one-step changes, the statistic the site's `ledgerStepDispersion`
   computes on the ledger's history. As the site does, it leaves normalized CRPS
   out when that scale is at or below 1e-12 times the window's largest absolute
-  print.
+  print. The script computes the statistic exactly with `statistics.stdev`,
+  while the site uses float arithmetic, so the two can differ in the last bit,
+  and by far more when the changes' deviations from their mean are near or
+  below about 1e-154 or above about 1e154, where the site's squares underflow
+  or overflow.
 - Each target's sampler seeds derive from its series and period.
 - The script bootstraps the 95% intervals by resampling whole series.
 

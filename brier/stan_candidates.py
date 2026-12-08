@@ -11,8 +11,11 @@ extra) and is imported inside the builder.
 Every program receives the same data: ``N``, the raw history ``y``, its
 standardized form ``y_std = (y - y_loc) / y_scale``, ``y_loc``, ``y_scale`` and
 ``y_grid``. ``y_loc`` is the last print, ``y_scale`` a robust scale of the
-one-step changes, and ``y_grid`` the increment the prints are reported on (0
-when unknown). A program must expose a finite scalar output named ``y_next``,
+one-step changes or one of its fallbacks (see ``standardization``), and
+``y_grid`` the increment the prints are reported on, inferred from their
+decimal places unless the caller gives one (0 turns the built-in programs'
+rounding term off and drops the grid from the scale's threshold and
+fallback). A program must expose a finite scalar output named ``y_next``,
 in raw units, and should define it in generated quantities as one draw from the
 next print's posterior predictive distribution. The builder checks the output's
 name, shape and finite draws, and refuses a ``y_next`` declared in parameters,
@@ -28,7 +31,7 @@ quantile exactly. With the grid held fixed, an exact translation preserves
 ``y_scale`` when ``1e-12 * max_abs_print <= 1e-6 * grid`` holds in
 floating-point arithmetic before and after the shift. Otherwise the scale's
 noise threshold grows with the largest absolute print, so a shift can change
-which fallback sets the scale, and with it the forecast's width. When the
+which rule sets the scale, and with it the forecast's width. When the
 shifted prints aren't exact in floating point, the shift changes their float
 error, and the sampler can amplify that into differences of Monte Carlo size.
 
@@ -213,15 +216,19 @@ def standardization(values: Sequence[float], grid: float = 0.0) -> tuple[float, 
     ``max(1e-6 * grid, 1e-12 * max_abs_print)`` in floating-point arithmetic.
     Float error makes equal decimal changes differ slightly (``4.1 - 4.0`` and
     ``104.1 - 104.0`` are both one step of 0.1 but differ in the 14th digit),
-    and that error grows with the level, so it must not make either deviation
-    count. Use ``1.4826 * MAD`` when
+    and that error grows with the level. The threshold is meant to keep that
+    error from making either deviation count. When it rounds to 0 or to the
+    smallest positive float, which happens when no print exceeds about
+    7.4e-312 in absolute value and the grid, given or inferred, is below about
+    7.4e-318, float error can make a deviation count. Use ``1.4826 * MAD`` when
     that product exceeds ``1.4826 * threshold`` in floating-point arithmetic.
     Otherwise, use ``sqrt(pi/2) * mean absolute deviation`` when the unscaled
     mean absolute deviation exceeds the threshold. If neither check passes,
     use the absolute first change, then a positive grid, then 1. The absolute
     first change has no threshold, so a computed history such as
     ``[0.3, 0.1 + 0.2, 0.1 + 0.2]`` takes its float error, about 5.6e-17, as
-    the scale. Multiplying
+    the scale. A history whose changes, or the arithmetic that computes the
+    scale from them, overflow a float raises ``ValueError``. Multiplying
     the history and grid by a power of two multiplies a history- or
     grid-derived scale by the same factor when both calculations stay in the
     normal floating-point range, including intermediate arithmetic.
@@ -229,7 +236,7 @@ def standardization(values: Sequence[float], grid: float = 0.0) -> tuple[float, 
     With the grid held fixed, an exact translation preserves the scale when
     ``1e-12 * max_abs_print <= 1e-6 * grid`` holds in floating-point arithmetic
     before and after the shift. Otherwise the threshold grows with the largest
-    print, so a shift can change which fallback sets the scale even when every
+    print, so a shift can change which rule sets the scale even when every
     print and change stays exact. The threshold applies to the two deviations,
     not to each change: with grid 0.1, ``[0, 0, 1]`` has scale 0.7413, and
     shifted by 1e12 its deviations fall under the threshold and the scale falls
@@ -240,6 +247,8 @@ def standardization(values: Sequence[float], grid: float = 0.0) -> tuple[float, 
 
     loc = float(values[-1])
     diffs = [values[index] - values[index - 1] for index in range(1, len(values))]
+    if not all(math.isfinite(diff) for diff in diffs):
+        raise ValueError("the history's changes or their scale overflow a float")
     scale = 0.0
     if diffs:
         noise = max(grid * 1e-6, 1e-12 * max(abs(float(value)) for value in values))
@@ -251,6 +260,8 @@ def standardization(values: Sequence[float], grid: float = 0.0) -> tuple[float, 
             scale = math.sqrt(math.pi / 2) * spread if spread > noise else 0.0
         if not scale > 0:
             scale = abs(diffs[0])
+    if not math.isfinite(scale):
+        raise ValueError("the history's changes or their scale overflow a float")
     if not scale > 0:
         scale = grid if grid > 0 else 1.0
     return loc, scale

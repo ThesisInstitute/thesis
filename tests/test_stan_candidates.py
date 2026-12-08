@@ -11,6 +11,7 @@ import random
 import statistics
 import subprocess
 import sys
+from decimal import Decimal, localcontext
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -219,7 +220,9 @@ def test_constant_changes_set_a_scale_that_ignores_the_level(
     ids=["flat", "drift", "one-repeat"],
 )
 @pytest.mark.parametrize("shift", [100, 1000, 10**6])
-def test_decimal_float_error_does_not_set_the_scale(tenths, expected, shift):
+def test_decimal_float_error_stays_under_the_threshold_at_normal_scale(
+    tenths, expected, shift
+):
     # 4.1 - 4.0 and 104.1 - 104.0 are both one step of 0.1, yet differ in the
     # 14th digit. Those residues once set the scale at about 1e-16, growing
     # with the level, in 45 walk-forward fits of the 36-print backtest.
@@ -277,6 +280,82 @@ def test_the_mad_check_compares_the_scaled_terms():
     _, scale = standardization([0.0, 0.0, 1.4000000000000001e-05], 7.0)
 
     assert scale == math.sqrt(math.pi / 2) * 7.000000000000001e-06
+
+
+def test_float_error_counts_once_the_threshold_rounds_to_zero():
+    # Exact decimal prints of a half, one and a half and two and a half times
+    # the smallest positive float take equal decimal steps, but they parse to
+    # 0, 1e-323 and 1e-323. Below about 2.5e-312 the threshold rounds to 0, at
+    # a grid of 0 and at the grid inferred for these prints, so the float error
+    # sets the scale.
+    with localcontext() as context:
+        context.prec = 1200
+        smallest = Decimal(2) ** -1074
+        exact = [smallest * k / 2 for k in (1, 3, 5)]
+        assert exact[1] - exact[0] == exact[2] - exact[1]
+    prints = [float(value) for value in exact]
+
+    assert prints == [0.0, 1e-323, 1e-323]
+    assert standardization(prints, 0.0) == (1e-323, 5e-324)
+    grid = observation_grid(prints)
+    assert grid > 0 and grid * 1e-6 == 0.0
+    assert standardization(prints, grid) == (1e-323, 5e-324)
+
+
+def test_float_error_can_count_at_a_one_ulp_threshold():
+    # Exact decimal prints near 2.96e-312 take two equal steps of 1001 units of
+    # the smallest positive float, then repeat. They sit halfway between
+    # floats, so the float changes are 1002, 1000 and 0 units. The threshold
+    # rounds to one unit, and the float error gives a MAD of two units, which
+    # counts.
+    with localcontext() as context:
+        context.prec = 1200
+        unit = Decimal(2) ** -1074
+        start = Decimal(6 * 10**11) + Decimal(1) / 2
+        exact = [(start + 1001 * k) * unit for k in (0, 1, 2)]
+        exact.append(exact[-1])
+        assert [(b - a) / unit for a, b in zip(exact, exact[1:])] == [1001, 1001, 0]
+    prints = [float(value) for value in exact]
+    grid = observation_grid(prints)
+
+    assert 1e-12 * max(prints) == 5e-324 and grid * 1e-6 == 0.0
+    assert standardization(prints, 0.0) == (prints[-1], 1.5e-323)
+    assert standardization(prints, grid) == (prints[-1], 1.5e-323)
+
+
+def test_the_threshold_keeps_float_error_out_of_the_deviations_at_normal_scale():
+    # The same equal decimal steps at a normal scale differ only by float
+    # error, which stays under the threshold, so the scale falls back to the
+    # absolute first change, which still carries its own float error.
+    prints = [float(text) for text in ("0.05", "0.15", "0.25")]
+    _, scale = standardization(prints, 0.1)
+
+    assert prints[1] - prints[0] != prints[2] - prints[1]
+    assert scale == abs(prints[1] - prints[0])
+    assert scale != 0.1
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        [-1e308, 0.0, 1e308],
+        [-1.5e308, -5e307, 5e307, 1.5e308],
+        [-1e308, 1e308],
+        [1.0, -1e308, 1e308, 1.0],
+    ],
+    ids=["median", "mean", "one-change", "finite-fallback"],
+)
+def test_a_history_that_overflows_a_float_is_refused(history):
+    # In each history a change, or the arithmetic on the changes, overflows a
+    # float. The last history's middle change is infinite though its scale
+    # would fall back to 1e308.
+    with pytest.raises(ValueError, match="overflow a float"):
+        standardization(history, 0.0)
+
+
+def test_the_builder_refuses_a_history_that_overflows_a_float():
+    with pytest.raises(ValueError, match="overflow a float"):
+        build(history=as_history([1.0, -1e308, 1e308, 1.0]), backtest=False)
 
 
 def test_power_of_two_scaling_is_exact_only_in_the_normal_range():
