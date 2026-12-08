@@ -820,8 +820,8 @@ def _verify_stage_record(
         # The runner writes a codex stage's exit and timeout into its
         # command.json and its native trace from the same values. A trace
         # that records either one must agree, so a failure cannot move to a
-        # stage whose own trace shows it exited 0 (a run_error trace records
-        # neither).
+        # stage whose own trace shows it exited 0. A trace from a stage whose
+        # CLI never started records neither; any stage that ran records both.
         trace = _load_object(run_dir / trace_name)
         for trace_key, command_value in (
             ("effectiveReturnCode", command.get("returnCode")),
@@ -830,9 +830,7 @@ def _verify_stage_record(
             if trace_key in trace and canonical_bytes(
                 trace[trace_key]
             ) != canonical_bytes(command_value):
-                raise CustodyError(
-                    f"{trace_name} disagrees with its command.json exit"
-                )
+                raise CustodyError(f"{trace_name} disagrees with its command.json exit")
 
 
 def _verify_cells_activity(

@@ -1500,8 +1500,8 @@ def redact_stream_line(line: str) -> str:
     # Agent output: an integer past Python's digit limit is a plain
     # ValueError, and nesting past the decoder's stack a RecursionError.
     # Either is just a line that is not JSON the runner can redact
-    # value-wise. A Codex event stream never reaches here with such a line:
-    # redact_codex_stream fails the stage on it first.
+    # value-wise. A Codex event stream does not come here:
+    # redact_codex_stream holds each of its lines to what it was.
     try:
         payload = json.loads(stripped)
         redacted = redact_json_value(payload)
@@ -1525,15 +1525,16 @@ def redact_stream_text(text: str) -> str:
 def redact_codex_stream(text: str, stream: str) -> str:
     """redact_stream_text for a Codex event stream, refusing to drop an event.
 
-    parse_codex_jsonl keeps a line as an event only when it decodes, and
-    keeps any other line as diagnostic text. So a line that is JSON must
-    stay JSON. Two kinds of line would not: one Python's decoder cannot
-    represent (an integer past the digit limit, which Codex copies verbatim
-    from model-written tool arguments, or nesting past the stack), and one
-    whose value-wise redaction gave out (nesting past redact_json_value's
-    stack) and whose plain-text redaction then broke its syntax. Either
-    raises ValueError, naming the line but not its content, and the stage
-    fails.
+    parse_codex_jsonl keeps a line as an event when it decodes and as
+    diagnostic text when it is a JSON syntax error. So redaction must not
+    change which a line is. A line whose decoder raises something else (an
+    integer past the digit limit, which Codex copies verbatim from
+    model-written tool arguments, or nesting past the stack) is an event the
+    runner cannot read. A decoded line whose value-wise redaction gives out
+    (redact_json_value, the compare or json.dumps raising) is kept only if
+    plain-text redaction would leave it as it is. A line that is a syntax
+    error must still be one once redacted. Any other line raises ValueError,
+    naming the line but not its content, and the stage fails.
     """
     if not text:
         return text
@@ -1542,25 +1543,32 @@ def redact_codex_stream(text: str, stream: str) -> str:
         stripped = line.strip()
         if not stripped:
             continue
+        where = f"Codex {stream} line {index + 1}"
         try:
-            json.loads(stripped)
+            payload = json.loads(stripped)
         except json.JSONDecodeError:
-            lines[index] = redact_stream_line(line)
-            continue
+            redacted = redact_text(line)
+            try:
+                json.loads(redacted.strip())
+            except json.JSONDecodeError:
+                lines[index] = redacted
+                continue
+            except (ValueError, RecursionError):
+                pass
+            raise ValueError(f"{where} is text redaction would not keep as text")
         except (ValueError, RecursionError) as exc:
             raise ValueError(
-                f"Codex {stream} line {index + 1} is JSON Python cannot decode "
-                f"({type(exc).__name__})"
+                f"{where} is JSON Python cannot decode ({type(exc).__name__})"
             ) from exc
-        redacted = redact_stream_line(line)
         try:
-            json.loads(redacted.strip())
+            value = redact_json_value(payload)
+            if value != payload:
+                lines[index] = json.dumps(value)
         except (ValueError, RecursionError) as exc:
-            raise ValueError(
-                f"Codex {stream} line {index + 1} is an event redaction cannot "
-                "keep as JSON"
-            ) from exc
-        lines[index] = redacted
+            if redact_text(line) != line:
+                raise ValueError(
+                    f"{where} is an event redaction cannot keep as JSON"
+                ) from exc
     return "\n".join(lines)
 
 
@@ -1700,9 +1708,10 @@ def _poll_plain_file(path: pathlib.Path) -> tuple[str, os.stat_result] | None:
     """The text of path and its stat while a stage runs, if it is a plain file.
 
     The stage can put anything at path. A FIFO there would block a plain
-    read until a writer opened it, past both timeouts and the guard, so the
-    read opens without blocking or following a link and takes only a
-    regular file; anything else reads as no output yet.
+    read until a writer opened it, and a huge or growing file would hold
+    the read, past both timeouts and the guard. So the read opens without
+    blocking or following a link, takes only a regular file, and stops at
+    RUN_DIR_READ_LIMIT; anything else reads as no output yet.
     """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -1710,12 +1719,17 @@ def _poll_plain_file(path: pathlib.Path) -> tuple[str, os.stat_result] | None:
         return None
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode) or info.st_size > RUN_DIR_READ_LIMIT:
             return None
         chunks = []
-        while chunk := os.read(fd, 1 << 20):
+        remaining = RUN_DIR_READ_LIMIT + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(1 << 20, remaining))
+            if not chunk:
+                return b"".join(chunks).decode(errors="replace"), info
             chunks.append(chunk)
-        return b"".join(chunks).decode(errors="replace"), info
+            remaining -= len(chunk)
+        return None
     except OSError:
         return None
     finally:
@@ -2214,9 +2228,7 @@ def workspace_guard_snapshot(out_dir: pathlib.Path) -> dict[str, Any]:
     from its parent, say) is unsafe: the run ends with no record.
     """
     try:
-        parent_fd = os.open(
-            out_dir.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
-        )
+        parent_fd = os.open(out_dir.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError as exc:
         raise UnsafeRunDirError(
             f"run directory could not be fingerprinted before agent stage: {exc}"
@@ -2522,8 +2534,8 @@ def _stage_outputs_at(
 def _write_run_dir(
     parent_fd: int, name: str, pre: dict[str, Any], kept: dict[str, bytes]
 ) -> None:
+    """Write the snapshot and kept outputs into the empty directory name."""
     entries: dict[str, RunDirEntry] = pre["outDirEntries"]
-    os.mkdir(name, 0o700, dir_fd=parent_fd)
     run_fd = os.open(name, _DIR_NOFOLLOW, dir_fd=parent_fd)
     try:
         dirs = sorted(
@@ -2568,10 +2580,11 @@ def restore_run_dir(
 ) -> None:
     """Rebuild the run dir from the snapshot plus the plain stage outputs.
 
-    The rebuild is written under a temporary name and renamed into place, so
-    the run dir's path holds either the whole rebuild or nothing. Raises
-    UnsafeRunDirError when it cannot: the caller must then write nothing
-    more into the run dir.
+    The stage's tree is moved aside first. The rebuild is then written under
+    a temporary name and renamed into place, so once the stage's tree is
+    aside the run dir's path holds either the whole rebuild or nothing.
+    Raises UnsafeRunDirError when it cannot rebuild, naming what is left:
+    the caller must then write nothing more into the run dir.
     """
     parent_fd = pre["parentFd"]
     name = pre["runName"]
@@ -2582,45 +2595,79 @@ def restore_run_dir(
     for rel, entry in pre["outDirEntries"].items():
         if entry[0] != "dir" and (entry[0] != "file" or entry[4] is None):
             raise UnsafeRunDirError(f"run artifact cannot be restored: {rel}")
-    entry, info = _entry_at(parent_fd, name)
+    # Each name is no longer than the other: a run dir name that fits beside
+    # one fits beside both.
+    token = secrets.token_hex(8)
+    aside_name = f".{name}.stage-{token}"
+    build_name = f".{name}.build-{token}"
+    in_place = True  # what the stage left still sits at the run dir's path
     aside: str | None = None
     rebuild: str | None = None
+    installed = False
     try:
+        try:
+            info: os.stat_result | None = os.stat(
+                name, dir_fd=parent_fd, follow_symlinks=False
+            )
+        except FileNotFoundError:
+            info = None
+            in_place = False
         if info is not None:
-            aside = f".{name}.stage-{secrets.token_hex(8)}"
-            os.rename(name, aside, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            os.rename(name, aside_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            aside = aside_name
+            in_place = False
         kept = (
             _stage_outputs_at(parent_fd, aside, allowed_new)
-            if aside is not None and entry[0] == "dir"
+            if aside is not None and info is not None and stat.S_ISDIR(info.st_mode)
             else {}
         )
-        rebuild = f".{name}.rebuild-{secrets.token_hex(8)}"
+        os.mkdir(build_name, 0o700, dir_fd=parent_fd)
+        rebuild = build_name
         _write_run_dir(parent_fd, rebuild, pre, kept)
         os.rename(rebuild, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         rebuild = None
+        installed = True
         if aside is not None:
             _remove_tree_at(parent_fd, aside)
     except OSError as exc:
         # Name what is left beside the run dir: the operator must remove it
         # before anything adds the date folder wholesale.
         left = ""
+        if rebuild is not None and not _removed_at(parent_fd, rebuild):
+            left += f"; a partial rebuild is left at {out_dir.parent / rebuild}"
+        if in_place:
+            left += f"; the stage's tree is left in place at {out_dir}"
+        elif aside is not None and _exists_at(parent_fd, aside):
+            left += f"; the stage's tree is left at {out_dir.parent / aside}"
+        headline = (
+            "run directory rebuilt, but the stage's tree could not be removed"
+            if installed
+            else "run directory could not be rebuilt"
+        )
+        raise UnsafeRunDirError(f"{headline}: {exc}{left}") from exc
+    except BaseException:
         if rebuild is not None:
-            try:
-                _remove_tree_at(parent_fd, rebuild)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                left += f"; a partial rebuild is left at {out_dir.parent / rebuild}"
-        if aside is not None:
-            try:
-                os.stat(aside, dir_fd=parent_fd, follow_symlinks=False)
-            except OSError:
-                pass
-            else:
-                left += f"; the stage's tree is left at {out_dir.parent / aside}"
-        raise UnsafeRunDirError(
-            f"run directory could not be rebuilt: {exc}{left}"
-        ) from exc
+            _removed_at(parent_fd, rebuild)
+        raise
+
+
+def _exists_at(dir_fd: int, name: str) -> bool:
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _removed_at(dir_fd: int, name: str) -> bool:
+    """Remove the tree name below dir_fd; whether nothing is left there."""
+    try:
+        _remove_tree_at(dir_fd, name)
+    except OSError:
+        return not _exists_at(dir_fd, name)
+    return True
 
 
 def run_codex_agent_command(
@@ -2905,6 +2952,7 @@ def _run_codex_agent_command(
             else {
                 "processReturnCode": process.returncode,
                 "timeoutReason": timeout_reason,
+                "terminatedAfterOutput": terminated_after_output,
             }
         )
         return {
@@ -2939,6 +2987,7 @@ def _run_codex_agent_command(
                     else {
                         "timedOut": timed_out,
                         "timeoutReason": timeout_reason,
+                        "terminatedAfterOutput": terminated_after_output,
                         "processReturnCode": process.returncode,
                         "effectiveReturnCode": return_code,
                     }
