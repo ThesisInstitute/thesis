@@ -142,14 +142,22 @@ stage's last message if that is a plain file. Every step works relative to the
 run directory's parent, which the runner opened before the stage, and refuses
 to follow a link. A link the stage planted, below the run directory or in its
 place, is therefore never written, removed or chmodded through. The guard also
-records each component of the path to the run directory's parent as `lstat`
-sees it, so a stage that renames a component, even one it replaces with a link
-back to the same directory, changes the path. If the run directory cannot be
-rebuilt (the path to it changed, a write while rebuilding failed, or the stage
-left a tree the runner cannot remove), the runner writes nothing more and exits
-1 with no manifest. A rebuild that fails partway leaves a run directory holding
-only some of the runner's own pre-stage artifacts, never a manifest. The
-violations name each path; the agent's bytes are not kept. The
+records every entry the lookup of the run directory's parent passes through,
+as the kernel looks it up: each component as `lstat` sees it, each link's
+target with the entries it leads through, and `..` taken from the directory
+reached so far rather than collapsed in the text. The walk must end at the
+directory the guard opened. A stage that renames, replaces or re-points any
+entry on that path, even with a link back to the same directory, changes it.
+The rebuild is written under a temporary name and renamed into place, so the
+run directory's path holds either the whole rebuild or nothing. If the run
+directory cannot be rebuilt (the path to it changed, a write while rebuilding
+failed, or the stage left a tree the runner cannot remove), the runner writes
+nothing more, exits 1 and emits no new manifest. The error names what is left
+beside the run directory: the stage's tree, and a partial rebuild the runner
+could not remove. When only the stage's tree could not be removed, the run
+directory holds the rebuild, the runner's pre-stage artifacts and the stage's
+plain last message. The violations name each path; the agent's bytes are not
+kept. The
 rest of the checkout is the operator's and is never touched. Custody inventory
 v2 independently rejects unreferenced files at promotion. Ladder modes keep
 their sealed contracts and do not gain the prompt note; the flag is for
@@ -208,7 +216,7 @@ agent's output is parsed, in this precedence:
 | --- | --- |
 | `tool_evidence` | A stage's tool evidence failed replay or native binding ([tool evidence](tool-evidence.md)). |
 | `workspace_hygiene` | A guarded stage mutated the workspace. |
-| `command` | A stage exited nonzero, timed out (a Codex stage only when it produced no output), could not start, or was refused by the ticket stream binding. A Codex stage also fails when its event stream holds a line Python cannot decode (an integer past its digit limit, which Codex copies from model-written tool arguments); that stage's events are not kept. In a reviewed run, the message names the stage that failed: draft forecaster, pre-submit reviewer, or revision forecaster. |
+| `command` | A stage exited nonzero, timed out (a Codex stage only when it produced no output), could not start, or was refused by the ticket stream binding. A Codex stage also fails when its event stream holds a JSON line Python cannot decode (an integer past its digit limit, which Codex copies from model-written tool arguments, or nesting past its stack), or a JSON line that redaction cannot keep as JSON; that stage's events are not kept, and its record keeps the timeout the runner measured. In a reviewed run, the message names the stage that failed: draft forecaster, pre-submit reviewer, or revision forecaster. |
 | `parse` | The output holds no JSON cells, an empty payload, numbers custody cannot encode, JSON Python cannot decode (an integer past its digit limit, nesting past its stack), or JSON nested more than 200 levels deep. |
 
 These records keep the prompt, the artifacts of every stage that ran, and
@@ -225,9 +233,9 @@ directory:
 - The guard cannot rebuild the run directory: the path to it changed during
   the stage, a write while rebuilding failed (a full disk, or an ACL the stage
   left on the parent), or the stage left a tree the runner cannot remove. The
-  runner
-  writes nothing more and prints `run directory unsafe after agent stage: …`;
-  the message names any stage tree left beside the run directory.
+  runner writes nothing more and prints `run directory unsafe after agent
+  stage: …`; the message names the stage's tree, and any partial rebuild,
+  left beside the run directory.
 - The guard cannot fingerprint the run directory before a guarded stage: an
   earlier stage took read permission from its parent, say. The runner prints
   `run directory unsafe after agent stage: run directory could not be
@@ -275,12 +283,13 @@ carries post-parse artifacts. It holds every analyst record to its stage
 - In every stage of every phase, a recorded return code is an int, and a
   stage that ran a process (`codex` or `external_command`) always records one;
   a response file or mock records none. A recorded timeout flag is a boolean.
-  A Codex stage's native trace (`codex_trace.json`) records the same exit and
-  timeout flag as its `command.json`.
+  A Codex stage's native trace (`codex_trace.json`), when it records an exit
+  or a timeout flag, records the same one as its `command.json`.
 
 So a workspace mutation cannot be relabelled as `command` or `parse`, no
-failure can be moved to a stage whose own records show it exited 0, and a
-failed stage cannot be presented as one that parsed. Nothing outside the run
+`command` failure can be moved to a stage whose own records show it exited 0
+(a workspace mutation can fail a stage that exited 0), and a failed stage
+cannot be presented as one that parsed. Nothing outside the run
 directory binds a failed run's stage records, so a forger who rewrites all of
 a stage's records and reseals the custody root can still move its failure, for
 example by cutting a reviewed run back to its draft. Custody does not check

@@ -1500,8 +1500,8 @@ def redact_stream_line(line: str) -> str:
     # Agent output: an integer past Python's digit limit is a plain
     # ValueError, and nesting past the decoder's stack a RecursionError.
     # Either is just a line that is not JSON the runner can redact
-    # value-wise. In a Codex event stream, the codex stage then fails on
-    # the same line when it parses the events.
+    # value-wise. A Codex event stream never reaches here with such a line:
+    # redact_codex_stream fails the stage on it first.
     try:
         payload = json.loads(stripped)
         redacted = redact_json_value(payload)
@@ -1520,6 +1520,48 @@ def redact_stream_text(text: str) -> str:
     if not text:
         return text
     return "\n".join(redact_stream_line(line) for line in text.split("\n"))
+
+
+def redact_codex_stream(text: str, stream: str) -> str:
+    """redact_stream_text for a Codex event stream, refusing to drop an event.
+
+    parse_codex_jsonl keeps a line as an event only when it decodes, and
+    keeps any other line as diagnostic text. So a line that is JSON must
+    stay JSON. Two kinds of line would not: one Python's decoder cannot
+    represent (an integer past the digit limit, which Codex copies verbatim
+    from model-written tool arguments, or nesting past the stack), and one
+    whose value-wise redaction gave out (nesting past redact_json_value's
+    stack) and whose plain-text redaction then broke its syntax. Either
+    raises ValueError, naming the line but not its content, and the stage
+    fails.
+    """
+    if not text:
+        return text
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            json.loads(stripped)
+        except json.JSONDecodeError:
+            lines[index] = redact_stream_line(line)
+            continue
+        except (ValueError, RecursionError) as exc:
+            raise ValueError(
+                f"Codex {stream} line {index + 1} is JSON Python cannot decode "
+                f"({type(exc).__name__})"
+            ) from exc
+        redacted = redact_stream_line(line)
+        try:
+            json.loads(redacted.strip())
+        except (ValueError, RecursionError) as exc:
+            raise ValueError(
+                f"Codex {stream} line {index + 1} is an event redaction cannot "
+                "keep as JSON"
+            ) from exc
+        lines[index] = redacted
+    return "\n".join(lines)
 
 
 def redact_response_text(text: str) -> str:
@@ -1654,6 +1696,32 @@ def positive_int_env(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
+def _poll_plain_file(path: pathlib.Path) -> tuple[str, os.stat_result] | None:
+    """The text of path and its stat while a stage runs, if it is a plain file.
+
+    The stage can put anything at path. A FIFO there would block a plain
+    read until a writer opened it, past both timeouts and the guard, so the
+    read opens without blocking or following a link and takes only a
+    regular file; anything else reads as no output yet.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        chunks = []
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+        return b"".join(chunks).decode(errors="replace"), info
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def wait_for_codex_process(
     process: subprocess.Popen[str],
     last_message_file: pathlib.Path,
@@ -1708,17 +1776,13 @@ def wait_for_codex_process(
                 process.wait()
             raise subprocess.TimeoutExpired(process.args, max_idle_seconds)
 
-        if last_message_file.exists():
-            try:
-                text = last_message_file.read_text().strip()
-                stat = last_message_file.stat()
-            except OSError:
-                text = ""
-                stat = None
+        polled = _poll_plain_file(last_message_file)
+        if polled is not None:
+            text, polled_stat = polled[0].strip(), polled[1]
 
-            if text and stat is not None:
+            if text:
                 output_seen_at = output_seen_at or now
-                snapshot = (stat.st_size, stat.st_mtime_ns)
+                snapshot = (polled_stat.st_size, polled_stat.st_mtime_ns)
                 if snapshot == last_snapshot:
                     stable_since = stable_since or now
                     if now - stable_since >= settle_seconds:
@@ -2166,10 +2230,17 @@ def workspace_guard_snapshot(out_dir: pathlib.Path) -> dict[str, Any]:
             entries = _scan_run_dir(run_fd)
         finally:
             os.close(run_fd)
+        parent_id = _identity(os.fstat(parent_fd))
+        chain, end = _path_chain(out_dir.parent)
+        if end != parent_id:
+            raise UnsafeRunDirError(
+                "run directory's path does not lead to the directory the guard "
+                f"opened: {out_dir}"
+            )
         return {
             "parentFd": parent_fd,
-            "parentId": _identity(os.fstat(parent_fd)),
-            "parentChain": _path_chain(out_dir.parent),
+            "parentId": parent_id,
+            "parentChain": chain,
             "runName": out_dir.name,
             "runId": _identity(info),
             "outDirMode": entry[1],
@@ -2192,32 +2263,80 @@ def close_workspace_guard(pre: dict[str, Any] | None) -> None:
         os.close(fd)
 
 
-def _path_chain(path: pathlib.Path) -> list[tuple[int, int, int]]:
-    """Each component of path as lstat sees it, root first, following no link.
+# Linux's MAXSYMLINKS; macOS stops at 32, so the kernel refuses any path this
+# allows past it before the walk would.
+_PATH_LINK_LIMIT = 40
+
+
+def _path_chain(path: pathlib.Path) -> tuple[list[tuple[Any, ...]], tuple[int, int]]:
+    """Every entry the kernel passes through to reach path, and where it ends.
+
+    The walk looks each component up as the kernel does: it lstats the
+    entry, splices in a link's target (from the root if absolute), and takes
+    ".." from the directory reached so far, never from the text. So a link
+    followed by ".." (where os.path.abspath would collapse the pair) leads
+    where open() leads. A relative path starts at the working directory.
+    Each entry is (name, device, inode, file type, link target or None),
+    and the second value is the identity of the directory the walk ends in.
 
     A link that was there before the stage (macOS /tmp, say) stays in the
-    chain; a component the stage renamed or replaced, even with a link back
-    to the same directory, changes it.
+    chain with every entry it leads through. A stage that renames, replaces
+    or re-points any entry on the way, even with a link back to the same
+    directory, changes the chain.
     """
-    absolute = pathlib.Path(os.path.abspath(path))
-    chain = []
-    for component in (*reversed(absolute.parents), absolute):
-        info = os.lstat(component)
-        chain.append((*_identity(info), stat.S_IFMT(info.st_mode)))
-    return chain
+    text = os.fspath(path)
+    if not text.startswith("/"):
+        text = os.path.join(os.getcwd(), text)
+    pending = text.split("/")[::-1]
+    at: list[str] = []
+    root = os.lstat("/")
+    ids = [_identity(root)]
+    chain: list[tuple[Any, ...]] = [
+        ("/", *_identity(root), stat.S_IFMT(root.st_mode), None)
+    ]
+    links = 0
+    while pending:
+        part = pending.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if at:
+                at.pop()
+                ids.pop()
+            continue
+        here = "/" + "/".join([*at, part])
+        info = os.lstat(here)
+        kind = stat.S_IFMT(info.st_mode)
+        if stat.S_ISLNK(info.st_mode):
+            links += 1
+            if links > _PATH_LINK_LIMIT:
+                raise OSError(errno.ELOOP, "too many levels of symbolic links", text)
+            target = os.readlink(here)
+            chain.append((part, *_identity(info), kind, target))
+            if target.startswith("/"):
+                at = []
+                ids = ids[:1]
+            pending.extend(target.split("/")[::-1])
+            continue
+        chain.append((part, *_identity(info), kind, None))
+        at.append(part)
+        ids.append(_identity(info))
+    return chain, ids[-1]
 
 
 def _parent_unchanged(pre: dict[str, Any], out_dir: pathlib.Path) -> bool:
     """Whether the run dir's path still leads to the parent the guard holds.
 
-    Every component must be the entry it was before the stage: a path the
-    stage re-routed through a new link fails even when the link leads back
-    to the directory the guard holds.
+    Every entry the lookup passes through must be the entry it was before
+    the stage: a path the stage re-routed through a new link fails even when
+    the link leads back to the directory the guard holds.
     """
     try:
+        chain, end = _path_chain(out_dir.parent)
         return (
             _identity(os.stat(out_dir.parent)) == pre["parentId"]
-            and _path_chain(out_dir.parent) == pre["parentChain"]
+            and end == pre["parentId"]
+            and chain == pre["parentChain"]
         )
     except OSError:
         return False
@@ -2400,10 +2519,12 @@ def _stage_outputs_at(
         os.close(aside_fd)
 
 
-def _write_run_dir(parent_fd: int, pre: dict[str, Any], kept: dict[str, bytes]) -> None:
+def _write_run_dir(
+    parent_fd: int, name: str, pre: dict[str, Any], kept: dict[str, bytes]
+) -> None:
     entries: dict[str, RunDirEntry] = pre["outDirEntries"]
-    os.mkdir(pre["runName"], 0o700, dir_fd=parent_fd)
-    run_fd = os.open(pre["runName"], _DIR_NOFOLLOW, dir_fd=parent_fd)
+    os.mkdir(name, 0o700, dir_fd=parent_fd)
+    run_fd = os.open(name, _DIR_NOFOLLOW, dir_fd=parent_fd)
     try:
         dirs = sorted(
             (rel for rel, entry in entries.items() if entry[0] == "dir"),
@@ -2447,7 +2568,9 @@ def restore_run_dir(
 ) -> None:
     """Rebuild the run dir from the snapshot plus the plain stage outputs.
 
-    Raises UnsafeRunDirError when it cannot: the caller must then write nothing
+    The rebuild is written under a temporary name and renamed into place, so
+    the run dir's path holds either the whole rebuild or nothing. Raises
+    UnsafeRunDirError when it cannot: the caller must then write nothing
     more into the run dir.
     """
     parent_fd = pre["parentFd"]
@@ -2461,6 +2584,7 @@ def restore_run_dir(
             raise UnsafeRunDirError(f"run artifact cannot be restored: {rel}")
     entry, info = _entry_at(parent_fd, name)
     aside: str | None = None
+    rebuild: str | None = None
     try:
         if info is not None:
             aside = f".{name}.stage-{secrets.token_hex(8)}"
@@ -2470,20 +2594,30 @@ def restore_run_dir(
             if aside is not None and entry[0] == "dir"
             else {}
         )
-        _write_run_dir(parent_fd, pre, kept)
+        rebuild = f".{name}.rebuild-{secrets.token_hex(8)}"
+        _write_run_dir(parent_fd, rebuild, pre, kept)
+        os.rename(rebuild, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        rebuild = None
         if aside is not None:
             _remove_tree_at(parent_fd, aside)
     except OSError as exc:
         # Name what is left beside the run dir: the operator must remove it
         # before anything adds the date folder wholesale.
         left = ""
+        if rebuild is not None:
+            try:
+                _remove_tree_at(parent_fd, rebuild)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                left += f"; a partial rebuild is left at {out_dir.parent / rebuild}"
         if aside is not None:
             try:
                 os.stat(aside, dir_fd=parent_fd, follow_symlinks=False)
             except OSError:
                 pass
             else:
-                left = f"; the stage's tree is left at {out_dir.parent / aside}"
+                left += f"; the stage's tree is left at {out_dir.parent / aside}"
         raise UnsafeRunDirError(
             f"run directory could not be rebuilt: {exc}{left}"
         ) from exc
@@ -2712,9 +2846,9 @@ def _run_codex_agent_command(
                     # stage can remove their paths (TMPDIR is writable to it),
                     # and that must not make the runner skip the guard.
                     stdout_file.seek(0)
-                    stdout_text = redact_stream_text(stdout_file.read())
+                    stdout_text = redact_codex_stream(stdout_file.read(), "stdout")
                     stderr_file.seek(0)
-                    stderr_text = redact_stream_text(stderr_file.read())
+                    stderr_text = redact_codex_stream(stderr_file.read(), "stderr")
             finally:
                 shutil.rmtree(codex_home_dir, ignore_errors=True)
         except Exception as exc:
@@ -2742,12 +2876,10 @@ def _run_codex_agent_command(
 
     parsed: dict[str, Any] = {}
     if run_error is None:
-        # Redaction passes a line Python's decoder cannot represent as text,
-        # and parse_codex_jsonl skips only JSONDecodeError. An integer past
-        # the digit limit, which Codex copies verbatim from model-written
-        # tool arguments, raises a plain ValueError here. The stage then
-        # failed, as it did before redaction learned to pass the line, and
-        # its event stream, which custody would decode again, is not kept.
+        # redact_codex_stream has already failed the stage on a line Python
+        # cannot decode. What parsing can still raise (re-encoding events
+        # nested past the encoder's stack, say) fails it the same way, and
+        # the event stream, which custody would decode again, is not kept.
         try:
             parsed = parse_codex_jsonl(stdout_text, stderr_text)
         except (ValueError, RecursionError) as exc:
@@ -2763,6 +2895,18 @@ def _run_codex_agent_command(
             if missing
             else f"Error running codex CLI: {run_error}"
         )
+        return_code = 127 if missing else 1
+        # A stage that ran keeps what the runner measured of its process (a
+        # timeout, say, before its stream failed to decode); its own exit
+        # stays the failure's.
+        ran = (
+            {}
+            if process is None
+            else {
+                "processReturnCode": process.returncode,
+                "timeoutReason": timeout_reason,
+            }
+        )
         return {
             "backend": "codex",
             "argv": logged_cmd,
@@ -2775,8 +2919,9 @@ def _run_codex_agent_command(
             ),
             "startedAt": started_at,
             "finishedAt": finished_at,
-            "returnCode": 127 if missing else 1,
-            "timedOut": False,
+            "returnCode": return_code,
+            **ran,
+            "timedOut": timed_out,
             "stdout": "",
             "stderr": message,
             "codexStdoutRaw": "",
@@ -2788,6 +2933,16 @@ def _run_codex_agent_command(
                 "backend": "codex-exec",
                 "model": model,
                 "timeoutSeconds": timeout_seconds,
+                **(
+                    {}
+                    if process is None
+                    else {
+                        "timedOut": timed_out,
+                        "timeoutReason": timeout_reason,
+                        "processReturnCode": process.returncode,
+                        "effectiveReturnCode": return_code,
+                    }
+                ),
                 "error": message if missing else str(run_error),
             },
         }
