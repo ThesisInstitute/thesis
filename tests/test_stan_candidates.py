@@ -323,7 +323,26 @@ def test_float_error_can_count_at_a_one_ulp_threshold():
     assert standardization(prints, grid) == (prints[-1], 1.5e-323)
 
 
-def test_the_threshold_keeps_float_error_out_of_the_deviations_at_normal_scale():
+def test_float_error_can_push_a_deviation_just_under_the_threshold_over_it():
+    # The exact changes are 2e-7 and 0, so the exact MAD is 1e-7, just under
+    # the threshold of about 1.000001e-7. The float first change is slightly
+    # larger, and the float MAD clears the threshold, so the scale comes from
+    # the MAD instead of the absolute first change.
+    texts = ("100000.123456", "100000.1234562", "100000.1234562")
+    exact = [Decimal(text) for text in texts]
+    changes = [b - a for a, b in zip(exact, exact[1:])]
+    assert changes == [Decimal("2e-7"), 0]
+    prints = [float(text) for text in texts]
+    grid = observation_grid(prints)
+    threshold = max(1e-6 * grid, 1e-12 * max(prints))
+
+    assert grid == 1e-6 and 1e-7 < threshold < 1.0000013e-7
+    for g in (0.0, grid):
+        _, scale = standardization(prints, g)
+        assert 1.4826 * threshold < scale == 1.4826 * ((prints[1] - prints[0]) / 2)
+
+
+def test_float_error_cannot_make_a_zero_deviation_count_at_normal_scale():
     # The same equal decimal steps at a normal scale differ only by float
     # error, which stays under the threshold, so the scale falls back to the
     # absolute first change, which still carries its own float error.
@@ -345,15 +364,16 @@ def test_the_threshold_keeps_float_error_out_of_the_deviations_at_normal_scale()
     ],
     ids=["median", "mean", "one-change", "finite-fallback"],
 )
-def test_a_history_that_overflows_a_float_is_refused(history):
-    # In each history a change, or the arithmetic on the changes, overflows a
-    # float. The last history's middle change is infinite though its scale
+def test_a_history_whose_change_or_scale_overflows_a_float_is_refused(history):
+    # In each history a change overflows a float, or float overflow in the
+    # arithmetic on the changes makes the scale infinite. The last history's
+    # middle change is infinite, though without the change check its scale
     # would fall back to 1e308.
     with pytest.raises(ValueError, match="overflow a float"):
         standardization(history, 0.0)
 
 
-def test_the_builder_refuses_a_history_that_overflows_a_float():
+def test_the_builder_refuses_a_history_whose_change_overflows_a_float():
     with pytest.raises(ValueError, match="overflow a float"):
         build(history=as_history([1.0, -1e308, 1e308, 1.0]), backtest=False)
 

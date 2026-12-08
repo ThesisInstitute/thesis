@@ -14,26 +14,28 @@ standardized form ``y_std = (y - y_loc) / y_scale``, ``y_loc``, ``y_scale`` and
 one-step changes or one of its fallbacks (see ``standardization``), and
 ``y_grid`` the increment the prints are reported on, inferred from their
 decimal places unless the caller gives one (0 turns the built-in programs'
-rounding term off and drops the grid from the scale's threshold and
-fallback). A program must expose a finite scalar output named ``y_next``,
-in raw units, and should define it in generated quantities as one draw from the
-next print's posterior predictive distribution. The builder checks the output's
-name, shape and finite draws, and refuses a ``y_next`` declared in parameters,
-which the R-hat check would skip. A program must be one file: the builder and
-replay refuse any ``#include``, even in a comment, so a candidate's JSON
-carries the whole program. The built-in programs fit ``y_std`` under fixed
-priors. Multiplying the history and grid by a power of two multiplies a
-history- or grid-derived ``y_scale`` by the same factor when both calculations
-stay in the normal floating-point range, including intermediate arithmetic.
-For the histories sampled in the tests, rescaling the history and an explicit
-grid by a power of two with the same seed rescaled every unrounded predictive
-quantile exactly. With the grid held fixed, an exact translation preserves
-``y_scale`` when ``1e-12 * max_abs_print <= 1e-6 * grid`` holds in
+rounding term off and drops the grid from the scale's threshold and fallback;
+an inferred grid is 0 once the prints need 324 decimal places, as
+``[0.0, 5e-324, 1e-323]`` do). A program must expose a finite scalar output
+named ``y_next``, in raw units, and should define it in generated quantities as
+one draw from the next print's posterior predictive distribution. The builder
+checks the output's name, shape and finite draws, and refuses a ``y_next``
+declared in parameters, which the R-hat check would skip. A program must be one
+file: the builder and replay refuse any ``#include``, even in a comment, so a
+candidate's JSON carries the whole program. The built-in programs fit ``y_std``
+under fixed priors. Multiplying the history and grid by a power of two
+multiplies a history- or grid-derived ``y_scale`` by the same factor when both
+calculations stay in the normal floating-point range, including intermediate
+arithmetic. For the histories sampled in the tests, rescaling the history and
+an explicit grid by a power of two with the same seed rescaled every unrounded
+predictive quantile exactly. With the grid held fixed, an exact translation
+preserves ``y_scale`` when ``1e-12 * max_abs_print <= 1e-6 * grid`` holds in
 floating-point arithmetic before and after the shift. Otherwise the scale's
 noise threshold grows with the largest absolute print, so a shift can change
-which rule sets the scale, and with it the forecast's width. When the
-shifted prints aren't exact in floating point, the shift changes their float
-error, and the sampler can amplify that into differences of Monte Carlo size.
+which rule sets the scale, and with it the forecast's width. When the shifted
+prints aren't exact in floating point, the shift changes their float error,
+which can carry a deviation near the threshold across it, and the sampler can
+amplify even a tiny change into differences of Monte Carlo size.
 
 Official prints are rounded, and rounded series repeat a print often.
 Repeated prints can make a Student-t likelihood favor scales near zero and
@@ -217,18 +219,25 @@ def standardization(values: Sequence[float], grid: float = 0.0) -> tuple[float, 
     Float error makes equal decimal changes differ slightly (``4.1 - 4.0`` and
     ``104.1 - 104.0`` are both one step of 0.1 but differ in the 14th digit),
     and that error grows with the level. The threshold is meant to keep that
-    error from making either deviation count. When it rounds to 0 or to the
-    smallest positive float, which happens when no print exceeds about
-    7.4e-312 in absolute value and the grid, given or inferred, is below about
-    7.4e-318, float error can make a deviation count. Use ``1.4826 * MAD`` when
+    error from making either deviation count when its exact value is 0. When
+    the threshold rounds to 0 or to the smallest positive float, which happens
+    when no print exceeds about 7.4e-312 in absolute value and the grid, given
+    or inferred, is below about 7.4e-318, float error can make even such a
+    deviation count. At larger scales too, float error can push a deviation
+    just under the threshold over it: the exact MAD of
+    ``[100000.123456, 100000.1234562, 100000.1234562]`` is 1e-7, under its
+    threshold of about 1.000001e-7, but its float MAD is above it. Use
+    ``1.4826 * MAD`` when
     that product exceeds ``1.4826 * threshold`` in floating-point arithmetic.
     Otherwise, use ``sqrt(pi/2) * mean absolute deviation`` when the unscaled
     mean absolute deviation exceeds the threshold. If neither check passes,
     use the absolute first change, then a positive grid, then 1. The absolute
     first change has no threshold, so a computed history such as
     ``[0.3, 0.1 + 0.2, 0.1 + 0.2]`` takes its float error, about 5.6e-17, as
-    the scale. A history whose changes, or the arithmetic that computes the
-    scale from them, overflow a float raises ``ValueError``. Multiplying
+    the scale. A history of finite floats raises ``ValueError`` when one of
+    its changes overflows a float or when float overflow makes its scale
+    infinite.
+    Multiplying
     the history and grid by a power of two multiplies a history- or
     grid-derived scale by the same factor when both calculations stay in the
     normal floating-point range, including intermediate arithmetic.

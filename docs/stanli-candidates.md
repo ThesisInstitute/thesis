@@ -57,7 +57,7 @@ not declare:
 | `N` | number of prints (at least 3; `stanli-ar1-diff-t` needs 4) |
 | `y` | the raw history |
 | `y_loc` | the last print |
-| `y_scale` | a robust scale of the one-step changes. Use `1.4826 × MAD` (their median absolute deviation) when that product exceeds `1.4826 × threshold` in floating-point arithmetic. Otherwise, use `√(π/2) × mean absolute deviation` when the unscaled mean absolute deviation exceeds the threshold. If neither check passes, use the absolute first change, then a positive grid, then 1. The threshold is `max(1e-6 * y_grid, 1e-12 * max_abs_print)` in floating-point arithmetic. It is meant to keep float error in equal decimal changes from making either deviation count. When it rounds to 0 or to the smallest positive float, which happens when no print exceeds about 7.4e-312 in absolute value and the grid, given or inferred, is below about 7.4e-318, float error can make a deviation count. The absolute first change has no threshold, so a computed history such as `[0.3, 0.1 + 0.2, 0.1 + 0.2]` takes its float error, about 5.6e-17, as `y_scale`. The builder refuses a history whose changes, or the arithmetic that computes `y_scale` from them, overflow a float |
+| `y_scale` | a robust scale of the one-step changes. Use `1.4826 × MAD` (their median absolute deviation) when that product exceeds `1.4826 × threshold` in floating-point arithmetic. Otherwise, use `√(π/2) × mean absolute deviation` when the unscaled mean absolute deviation exceeds the threshold. If neither check passes, use the absolute first change, then a positive grid, then 1. The threshold is `max(1e-6 * y_grid, 1e-12 * max_abs_print)` in floating-point arithmetic. It is meant to keep float error in equal decimal changes from making either deviation count when its exact value is 0. When the threshold rounds to 0 or to the smallest positive float, which happens when no print exceeds about 7.4e-312 in absolute value and the grid, given or inferred, is below about 7.4e-318, float error can make even such a deviation count. At larger scales too, float error can push a deviation just under the threshold over it: `[100000.123456, 100000.1234562, 100000.1234562]` has an exact MAD of 1e-7, under its threshold of about 1.000001e-7, but a float MAD above it. The absolute first change has no threshold, so a computed history such as `[0.3, 0.1 + 0.2, 0.1 + 0.2]` takes its float error, about 5.6e-17, as `y_scale`. The builder refuses a history when one of its changes overflows a float or when float overflow makes `y_scale` infinite |
 | `y_std` | `(y - y_loc) / y_scale` |
 | `y_grid` | the rounding step of the prints (see [Reporting grid](#reporting-grid)) |
 
@@ -90,8 +90,9 @@ grid of 0.1, `[0, 0, 1]` has a `y_scale` of 0.7413, and shifted by 1e12 its
 deviations fall under the threshold and `y_scale` falls to the grid. `[0, 0, 1, 2, 4]` falls to the grid
 when shifted by 2^39, although each of its nonzero deviations, 1, stays above
 that threshold of 0.55. Most decimal prints are not exact: a shift changes their
-float error, and the sampler can amplify that into quantile differences of Monte
-Carlo size. `tests/test_stan_candidates.py` checks both examples on both sides
+float error, which can carry a deviation near the threshold across it, and the
+sampler can amplify even a tiny change into quantile differences of Monte Carlo
+size. `tests/test_stan_candidates.py` checks both examples on both sides
 of the threshold. For the histories sampled in the tests,
 shifts of up to 1,000 on a 1/8 grid translate the predictive quantiles to
 within `1e-9 * (1 + |quantile| + |shift|)`. Separate tests preserve `y_scale`
@@ -117,7 +118,9 @@ with a warning.
 To infer the grid, the runner rounds each print at the scale of the largest
 absolute print, keeping 12 significant digits at that scale. It then sets the
 grid to `10^-d`, where d counts the most decimal places among the rounded
-prints, trailing zeros dropped. The fit uses the original values. Whole-number
+prints, trailing zeros dropped. In floating point `10^-d` is 0 once d reaches
+324, so prints such as `[0, 5e-324, 1e-323]` get a grid of 0. The fit uses the
+original values. Whole-number
 prints get a grid of 1, and float noise such as `0.1 + 0.2` leaves the grid
 alone. Python callers can pass `grid=` to `build_stanli_candidate` instead, and
 a grid of 0 turns the rounding term off.
@@ -255,11 +258,14 @@ real time:
   window's one-step changes, the statistic the site's `ledgerStepDispersion`
   computes on the ledger's history. As the site does, it leaves normalized CRPS
   out when that scale is at or below 1e-12 times the window's largest absolute
-  print. The script computes the statistic exactly with `statistics.stdev`,
-  while the site uses float arithmetic, so the two can differ in the last bit,
-  and by far more when the changes' deviations from their mean are near or
-  below about 1e-154 or above about 1e154, where the site's squares underflow
-  or overflow.
+  print. The script computes the statistic with `statistics.stdev`, which on
+  Python 3.11 and later rounds once from the exact value, while the site uses
+  float arithmetic, so the two can differ by the site's rounding error. That
+  error grows when the changes' mean is large next to their spread (for
+  `[-1000000, 0, 1000000.000008]` the two differ in the 10th significant
+  digit) and when the site's squares or their sum underflow or overflow. When
+  a change or the statistic overflows a float, `step_sd` raises, while the
+  site gives no scale.
 - Each target's sampler seeds derive from its series and period.
 - The script bootstraps the 95% intervals by resampling whole series.
 
