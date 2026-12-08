@@ -84,13 +84,15 @@ def _manifest_pin(manifest: dict, key: str, package: str, *,
                   required: bool) -> tuple[Optional[str], Optional[str]]:
     """(pinned version, problem) for `package` under manifest[key].
 
-    An absent or empty list means no constraint — a problem only when the pin is
-    required. A present list must be well formed, name `package` exactly once and
-    nothing else, and pin it exactly. Anything else is a problem, never "no
-    constraint": a range or another package's pin must not certify this stack."""
-    entries = manifest.get(key)
-    if entries is None or entries == []:
+    Only an ABSENT key or an empty list means no constraint — a problem only
+    when the pin is required. Anything else present must be a well-formed list
+    that names `package` exactly once and nothing else, and pins it exactly; an
+    explicit JSON null, a range or another package's pin is a problem, never "no
+    constraint". The pin is compared as written: `==v1.764.6` is refused, not
+    normalized, since the running version it must equal is measured unprefixed."""
+    if key not in manifest or manifest[key] == []:
         return None, (f"{key} pins no {package}" if required else None)
+    entries = manifest[key]
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         return None, f"{key} is malformed"
     names = [_package_name(e.get("name")) for e in entries]

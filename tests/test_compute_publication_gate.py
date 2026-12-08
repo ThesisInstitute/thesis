@@ -98,9 +98,12 @@ _SPECS = st.sampled_from(["==1.764.6", "==1.784.3", "==3.26.11", "==3.23.6", ">=
                           "==3.*", "===3.26.11", ">=1.764.6", "", None])
 
 
+ABSENT = "<key absent>"  # distinct from an explicit JSON null (Sol review r2, finding 3)
+
+
 def _entries(names):
     entry = st.fixed_dictionaries({"name": names, "specifier": _SPECS})
-    return st.one_of(st.none(), st.lists(entry, max_size=2), entry)
+    return st.one_of(st.just(ABSENT), st.none(), st.lists(entry, max_size=2), entry)
 
 
 def _norm(name):
@@ -108,8 +111,9 @@ def _norm(name):
 
 
 def _sole_exact_pin(entries, package):
-    """(applies, version): the reference reading of one manifest package list."""
-    if entries is None or entries == []:
+    """(applies, version): the reference reading of one manifest package list.
+    Only an absent key or an empty list leaves the package unconstrained."""
+    if entries == ABSENT or entries == []:
         return False, None
     if (not isinstance(entries, list) or len(entries) != 1
             or _norm(entries[0]["name"]) != package):
@@ -127,9 +131,9 @@ def _sole_exact_pin(entries, package):
        running=st.sampled_from(["1.764.6", "1.784.3"]), running_core=CORES)
 def test_certified_iff_manifest_pins_exactly_what_ran(monkeypatch, model, core, running, running_core):
     manifest = {}
-    if model is not None:
+    if model != ABSENT:
         manifest["compatible_model_packages"] = model
-    if core is not None:
+    if core != ABSENT:
         manifest["compatible_core_packages"] = core
 
     class _Response:
@@ -318,6 +322,112 @@ def test_grounded_row_needs_every_artifact(monkeypatch, tmp_path):
             attach._verify_against_artifacts("s3596-119", 0, attach.ROWS[("s3596-119", 0)])
 
 
+# Sol review r2, finding 1: grounding must not pair artifacts of different runs.
+# Each case copies the committed artifacts, changes one, and points GROUNDING at
+# the copies; the committed registry row must then be refused.
+def _sweep_shift(sweep):
+    for y in sweep["years"]:
+        y["year"] += 1
+
+
+def _move_first_year(sweep, rel):
+    """Change the first year's figure and the total together, so the sweep still
+    re-sums and only its agreement with the economy run breaks."""
+    delta = sweep["years"][0]["budgetary_impact"] * rel
+    sweep["years"][0]["budgetary_impact"] += delta
+    sweep["ten_year_budgetary_impact"] += delta
+
+
+def _sweep_2027_as_2026(sweep, econ):
+    econ["year"] = 2027
+    econ["budget"]["budgetary_impact"] = sweep["years"][1]["budgetary_impact"]
+
+
+# case: (which artifact, change, the refusal it must hit). Pinning the message
+# makes each case exercise its own check, not a later one that happens to fire.
+CROSS_RUN = {
+    # The review's probe: a 2027 economy run under the 2026 compute-row.
+    "economy-2027-under-2026-row": ("both", _sweep_2027_as_2026, r"DRIFT in economy year"),
+    "economy-other-reform": ("economy", lambda e: e.__setitem__("reform", {"gov.x": {"2026-01-01.2100-12-31": 1}}),
+                             r"DRIFT in economy reform"),
+    "economy-other-dataset": ("economy", lambda e: e.__setitem__("dataset", "populace-other-build"),
+                              r"DRIFT in economy dataset"),
+    "economy-other-core": ("economy", lambda e: e.__setitem__("pe_core_version", "3.23.6"),
+                           r"DRIFT in economy pe_core_version"),
+    "economy-unmeasured": ("economy", lambda e: e.__setitem__("versions_measured_in_container", False),
+                           r"economy artifact does not carry versions measured"),
+    "economy-unchecked-validation": ("economy", lambda e: e["validation"].__setitem__("checked_existence", False),
+                                     r"economy artifact's reform validation did not check"),
+    "economy-off-version-validation": ("economy", lambda e: e["validation"].__setitem__(
+        "param_source", "policyengine-us@1.784.3"), r"DRIFT in economy param_source"),
+    "economy-figure-not-compute-row": ("economy", lambda e: e["budget"].__setitem__(
+        "budgetary_impact", e["budget"]["budgetary_impact"] * 1.00001),
+        r"compute-row budgetary_impact .* != economy artifact"),
+    # The compute-row artifact alone moves: only the one-run reconciliation sees it.
+    "compute-row-budget-not-economy": ("compute_row", lambda b: b.__setitem__(
+        "budgetary_impact", b["budgetary_impact"] * 1.00001),
+        r"compute-row budgetary_impact .* != economy artifact"),
+    "compute-row-poverty-not-economy": ("compute_row", lambda b: b.__setitem__(
+        "poverty_child_pct_change", b["poverty_child_pct_change"] + 1e-6),
+        r"compute-row poverty_child_pct_change .* != economy artifact"),
+    "sweep-other-reform": ("sweep", lambda w: w.__setitem__("reform", {"gov.x": {"2026-01-01.2100-12-31": 1}}),
+                           r"DRIFT in sweep reform"),
+    "sweep-unmeasured": ("sweep", lambda w: w.__setitem__("versions_measured_in_container", False),
+                         r"sweep artifact does not carry versions measured"),
+    "sweep-off-version-validation": ("sweep", lambda w: w["validation"].__setitem__(
+        "param_source", "policyengine-us@1.784.3"), r"DRIFT in sweep param_source"),
+    "sweep-other-certification": ("sweep", lambda w: w["certification"].__setitem__(
+        "validated_against", "policyengine-us@1.784.3"), r"DRIFT in sweep certification"),
+    "sweep-years-shifted": ("sweep", _sweep_shift, r"row year 2026 is outside the sweep's"),
+    "sweep-nine-years": ("sweep", lambda w: w.__setitem__("years", w["years"][:9]),
+                         r"are not ten consecutive years"),
+    "sweep-total-not-its-years": ("sweep", lambda w: w.__setitem__(
+        "ten_year_budgetary_impact", w["ten_year_budgetary_impact"] * 1.00001), r"sweep years re-sum to"),
+    "sweep-row-year-not-economy": ("sweep", lambda w: _move_first_year(w, 1e-5),
+                                   r"sweep 2026 figure .* != economy artifact"),
+}
+
+
+def _ground_copies(monkeypatch, tmp_path, which=None, change=None):
+    (ground,) = attach.GROUNDING[("s3596-119", 0)]
+    data = {k: json.loads(v.read_text(encoding="utf-8")) for k, v in ground.items()}
+    if which == "both":
+        change(data["sweep"], data["economy"])
+    elif which:
+        change(data[which])
+    copies = {}
+    for k, value in data.items():
+        copies[k] = tmp_path / f"{k}.json"
+        copies[k].write_text(json.dumps(value), encoding="utf-8")
+    monkeypatch.setitem(attach.GROUNDING, ("s3596-119", 0), [copies])
+
+
+def test_copied_artifacts_still_verify(monkeypatch, tmp_path):
+    _ground_copies(monkeypatch, tmp_path)
+    attach._verify_against_artifacts("s3596-119", 0, attach.ROWS[("s3596-119", 0)])
+
+
+@pytest.mark.parametrize("case", CROSS_RUN, ids=list(CROSS_RUN))
+def test_grounding_refuses_artifacts_of_another_run(monkeypatch, tmp_path, case):
+    which, change, refusal = CROSS_RUN[case]
+    _ground_copies(monkeypatch, tmp_path, which, change)
+    rows = copy.deepcopy(attach.ROWS[("s3596-119", 0)])
+    if case == "economy-2027-under-2026-row":
+        # The registry row transcribes the 2027 figure, as in the review's probe.
+        (econ,) = [json.loads(p.read_text()) for k, p in attach.GROUNDING[("s3596-119", 0)][0].items()
+                   if k == "economy"]
+        rows[0]["budgetary_impact"] = econ["budget"]["budgetary_impact"]
+    with pytest.raises(SystemExit, match=refusal):
+        attach._verify_against_artifacts("s3596-119", 0, rows)
+
+
+def test_ten_year_window_must_be_the_sweeps_years():
+    # Sol review r2, finding 2: the card shows this label beside the ten-year figure.
+    rows = _mutated(lambda r: r.__setitem__("ten_year_window", "2027-2036"))
+    with pytest.raises(SystemExit, match="ten_year_window"):
+        attach._verify_against_artifacts("s3596-119", 0, rows)
+
+
 def test_certified_claim_without_consistent_provenance_is_refused():
     rows = _mutated(lambda r: r["certification"].pop("validated_against"))
     with pytest.raises(SystemExit, match="claims certified: true"):
@@ -365,6 +475,35 @@ def test_container_measures_and_validates_before_any_microsim():
     first_sim = min(lines["Microsimulation"])
     assert min(lines["require_runtime_stack"]) < first_sim
     assert min(lines["validate_reform"]) < first_sim
+
+
+def _refuses(stmt):
+    return isinstance(stmt, ast.If) and any(isinstance(n, ast.Raise) for n in stmt.body)
+
+
+def test_container_refuses_failed_or_off_version_validation_before_any_microsim():
+    # Sol review r2: deleting a refusal branch passed the call-order test above.
+    # Both refusals must be unconditional statements of economy() itself, ahead
+    # of the first Microsimulation: an invalid reform, and validation run against
+    # anything but the measured running model.
+    fn = _function("economy")
+    first_sim = min(c.lineno for c in _calls(fn) if _call_name(c) == "Microsimulation")
+    prelude = [stmt for stmt in fn.body if stmt.lineno < first_sim]
+    invalid = [stmt for stmt in prelude if _refuses(stmt)
+               and isinstance(stmt.test, ast.UnaryOp) and isinstance(stmt.test.op, ast.Not)
+               and isinstance(stmt.test.operand, ast.Attribute) and stmt.test.operand.attr == "ok"]
+    assert len(invalid) == 1, "economy() must raise when the reform fails validation"
+    off_version = [stmt for stmt in prelude if _refuses(stmt) and isinstance(stmt.test, ast.Compare)
+                   and isinstance(stmt.test.ops[0], ast.NotEq)
+                   and any(isinstance(n, ast.Attribute) and n.attr == "param_source"
+                           for n in ast.walk(stmt.test))
+                   and any(isinstance(n, ast.Name) and n.id == "stack" for n in ast.walk(stmt.test))]
+    assert len(off_version) == 1, ("economy() must raise when validation ran against anything "
+                                   "but the measured running model")
+    measured = [stmt for stmt in prelude if isinstance(stmt, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "stack" for t in stmt.targets)
+                and isinstance(stmt.value, ast.Call) and _call_name(stmt.value) == "require_runtime_stack"]
+    assert len(measured) == 1 and measured[0].lineno < off_version[0].lineno
 
 
 def test_container_reports_measured_versions_not_pins():

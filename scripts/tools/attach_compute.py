@@ -14,14 +14,17 @@ produced it). Row provenance should come from the audited call path
 (scripts/tools/policyengine.py compute_block / modal_economy.py output).
 
 Certification is never typed here: a row that claims `certified: true` must be
-grounded in GROUNDING by the artifacts of the run that produced it, its
-`certification` must equal, key for key, the block pe.compute_block emitted for
-that run, and its versions, validation and figures must equal what that run
-measured in-container. Every submitted row is checked, not just the first. A row
-whose certification is not certified may still attach without grounding (the
-page lists it with its reason and withholds every figure — POLICYENGINE.md
-§0.2), but a row that claims `certified: true` without grounded, consistent
-provenance is refused.
+grounded in GROUNDING by the artifacts of the run that produced it, and those
+artifacts must be one run (see _verify_row), not a pairing of runs, reforms or
+years. Its `certification` must equal, key for key, the block pe.compute_block
+emitted for that run; its versions and validation must equal what that run
+measured in-container; and every structured figure the card shows must equal
+the artifacts' within transcription rounding. The prose fields (result_summary,
+note) are not machine-checked. Every submitted row is checked, not just the
+first. A row whose certification is not certified may still attach without
+grounding (the page lists it with its reason and withholds every figure —
+POLICYENGINE.md §0.2), but a row that claims `certified: true` without
+grounded, consistent provenance is refused.
 """
 
 from __future__ import annotations
@@ -190,59 +193,119 @@ def _close(name: str, registry_val, artifact_val, tol: float) -> str:
 
 
 def _money_tol(artifact_val: float) -> float:
+    """Registry figures are transcriptions of artifact figures, so rounded."""
     return max(abs(artifact_val) * 1e-4, 1e-6)
 
 
+def _same_run_tol(artifact_val: float) -> float:
+    """Artifacts of one run agree to float noise across containers, far tighter
+    than transcription rounding (the committed S.3596 artifacts agree exactly)."""
+    return max(abs(artifact_val) * 1e-9, 1e-9)
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise SystemExit(f"REFUSED: {message}")
+
+
+def _measured_run(label: str, name: str, artifact: dict, row: dict) -> None:
+    """An economy or sweep artifact is admissible only as a run of THIS row:
+    same dataset, reform, measured versions and in-container validation."""
+    for key in ("dataset", "reform", "pe_us_version", "pe_core_version"):
+        _drift(f"{name} {key}", row.get(key), artifact.get(key))
+    validation = artifact.get("validation") or {}
+    _drift(f"{name} param_source", row.get("param_source"), validation.get("param_source"))
+    _require(artifact.get("versions_measured_in_container") is True,
+             f"{label} {name} artifact does not carry versions measured in the container")
+    _require(validation.get("checked_existence") is True,
+             f"{label} {name} artifact's reform validation did not check parameter existence")
+
+
 def _verify_row(label: str, row: dict, ground: dict[str, Path]) -> list[str]:
+    """Verify one grounded row against ONE run's artifacts. The compute-row
+    artifact names the run (model, reform, year, dataset). The economy artifact
+    must be that run (same identity and year, same figures to float noise); the
+    sweep must price the same reform on the same data, measured stack and
+    validation, and its entry for the row's year must equal the economy run's
+    figure. A GROUNDING entry that pairs artifacts of different reforms, data,
+    stacks or years is refused, not trusted. Every structured figure the
+    card shows is then checked: the single-year figures against the economy
+    artifact, the ten-year figure and its window label against the sweep.
+    The prose fields (`result_summary`, `note`) are not machine-checked."""
     econ_path, sweep_path, block_path = ground["economy"], ground["sweep"], ground["compute_row"]
-    required = [econ_path, block_path]
-    if row.get("ten_year_budgetary_impact") is not None:
-        required.append(sweep_path)
+    has_ten_year = row.get("ten_year_budgetary_impact") is not None
+    required = [econ_path, block_path] + ([sweep_path] if has_ten_year else [])
     missing = [p.name for p in required if not p.exists()]
     if missing:
         raise SystemExit(f"REFUSED: {label} run artifacts missing: {', '.join(missing)}")
     verified: list[str] = []
 
+    # 1. The compute-row artifact: pe.compute_block's own output for the run.
+    block = json.loads(block_path.read_text(encoding="utf-8"))
+    _drift("certification", row.get("certification"), block.get("certification"))
+    for key in ("model", "dataset", "pe_us_version", "pe_core_version", "param_source", "engine",
+                "reform", "year", "region", "status"):
+        _drift(key, row.get(key), block.get(key))
+
+    # 2. The economy artifact must be that run, for that year.
     econ = json.loads(econ_path.read_text(encoding="utf-8"))
-    if econ.get("dataset") != row.get("dataset"):
-        raise SystemExit(f"DRIFT: dataset {row.get('dataset')} != artifact {econ.get('dataset')}")
-    # Provenance is exact, not rounded: what the container measured.
-    _drift("pe_us_version", row.get("pe_us_version"), econ.get("pe_us_version"))
-    _drift("pe_core_version", row.get("pe_core_version"), econ.get("pe_core_version"))
-    _drift("param_source", row.get("param_source"), (econ.get("validation") or {}).get("param_source"))
-    # Figures are transcriptions, so rounded: money to 1e-4 relative, shares to
-    # half of the fourth decimal the card shows.
+    _measured_run(label, "economy", econ, row)
+    _drift("economy year", row.get("year"), econ.get("year"))
+    econ_budget = econ["budget"]["budgetary_impact"]
+    econ_poverty = econ["poverty"]["child"]["pct_change"]
+    for name, block_val, econ_val in (("budgetary_impact", block.get("budgetary_impact"), econ_budget),
+                                      ("poverty_child_pct_change", block.get("poverty_child_pct_change"),
+                                       econ_poverty)):
+        _require(isinstance(block_val, (int, float)) and abs(block_val - econ_val) <= _same_run_tol(econ_val),
+                 f"{label} compute-row {name} {block_val!r} != economy artifact {econ_val!r} "
+                 "— the artifacts are not one run")
+
+    # 3. Single-year figures, as transcribed.
     if row.get("budgetary_impact") is not None:
-        artifact = econ["budget"]["budgetary_impact"]
-        verified.append(_close("budgetary_impact", row["budgetary_impact"], artifact, _money_tol(artifact)))
+        verified.append(_close("budgetary_impact", row["budgetary_impact"], econ_budget,
+                               _money_tol(econ_budget)))
     if row.get("poverty_child_pct_change") is not None:
-        artifact = econ["poverty"]["child"]["pct_change"]
         verified.append(_close("poverty_child_pct_change", row["poverty_child_pct_change"],
-                               artifact, _money_tol(artifact)))
+                               econ_poverty, _money_tol(econ_poverty)))
     if row.get("beneficiaries_share") is not None:
         shares = econ["intra_decile"]["all"]
         artifact = shares["gain_more_5pct"] + shares["gain_less_5pct"]
         verified.append(_close("beneficiaries_share", row["beneficiaries_share"], artifact, 5e-5))
 
-    block = json.loads(block_path.read_text(encoding="utf-8"))
-    # The certification is the one compute_block emitted for the run.
-    _drift("certification", row.get("certification"), block.get("certification"))
-    for key in ("dataset", "pe_us_version", "pe_core_version", "param_source", "engine", "reform",
-                "year", "status"):
-        _drift(key, row.get(key), block.get(key))
-
-    if row.get("ten_year_budgetary_impact") is not None:
+    # 4. The ten-year figure: a sweep of the same reform on the same stack,
+    # covering ten consecutive years that include the row's year, whose years
+    # re-sum to its total and whose row-year entry is the economy run's figure.
+    if has_ten_year:
         sweep = json.loads(sweep_path.read_text(encoding="utf-8"))
-        artifact = sweep["ten_year_budgetary_impact"]
+        _measured_run(label, "sweep", sweep, row)
+        if _claims_certification(row):
+            sweep_cert = sweep.get("certification") or {}
+            _require(sweep_cert.get("certified") is True,
+                     "row is certified but the ten-year sweep is not — "
+                     f"{sweep_cert.get('warning') or 'sweep carries no certification'}")
+            _drift("sweep certification", row.get("certification"), sweep_cert)
+        years = sweep.get("years") or []
+        numbers = [y.get("year") for y in years]
+        _require(len(numbers) == 10
+                 and all(isinstance(n, int) and not isinstance(n, bool) for n in numbers)
+                 and numbers == list(range(numbers[0], numbers[0] + 10)),
+                 f"{label} sweep years {numbers} are not ten consecutive years")
+        _require(row.get("year") in numbers,
+                 f"{label} row year {row.get('year')} is outside the sweep's {numbers[0]}-{numbers[-1]}")
+        total = sweep["ten_year_budgetary_impact"]
+        resum = sum(y["budgetary_impact"] for y in years)
+        _require(abs(resum - total) <= _same_run_tol(total),
+                 f"{label} sweep years re-sum to {resum}, not its total {total}")
+        same_year = years[numbers.index(row["year"])]["budgetary_impact"]
+        _require(abs(same_year - econ_budget) <= _same_run_tol(econ_budget),
+                 f"{label} sweep {row['year']} figure {same_year} != economy artifact {econ_budget} "
+                 "— the artifacts are not one run")
         verified.append(_close("ten_year_budgetary_impact", row["ten_year_budgetary_impact"],
-                               artifact, _money_tol(artifact)))
-        for key in ("dataset", "pe_us_version", "pe_core_version"):
-            _drift(f"sweep {key}", row.get(key), sweep.get(key))
-        # A certified row carries the ten-year figure only if the sweep certified too.
-        sweep_cert = sweep.get("certification") or {}
-        if _claims_certification(row) and sweep_cert.get("certified") is not True:
-            raise SystemExit("REFUSED: row is certified but the ten-year sweep is not — "
-                             f"{sweep_cert.get('warning') or 'sweep carries no certification'}")
+                               total, _money_tol(total)))
+        window = f"{numbers[0]}-{numbers[-1]}"
+        if row.get("ten_year_window") is not None:
+            _drift("ten_year_window", row.get("ten_year_window"), window)
+            verified.append("ten_year_window")
     return verified
 
 

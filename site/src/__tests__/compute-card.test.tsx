@@ -44,7 +44,9 @@ describe("compute publication gate", () => {
         expect(text).not.toContain("Figures withheld");
       } else {
         // No figure of any kind: stats, summary and note are all withheld,
-        // and nothing else on a withheld card carries a dollar amount.
+        // and on these fixture rows nothing else on the card carries a dollar
+        // amount (provenance strings display as recorded, so this holds for
+        // the fixture, not for arbitrary metadata).
         for (const figure of FIGURE_TEXT) expect(text).not.toContain(figure);
         expect(text).not.toContain("$");
         expect(text).toContain("uncertified pairing");

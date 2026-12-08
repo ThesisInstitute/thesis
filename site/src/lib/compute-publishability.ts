@@ -41,7 +41,9 @@ function isNonEmptyString(value: unknown): value is string {
 /**
  * The reason line a withheld card shows. certification_note writes warnings
  * without figures; a warning that carries a dollar sign or is not a string is
- * not shown, so a withheld card never displays a dollar figure.
+ * not shown, so the reason line never displays a dollar figure. (Other
+ * provenance strings display as recorded; the registry-equality test, not the
+ * card, keeps those honest — POLICYENGINE.md §0.2.)
  */
 export function withheldReason(row: BillCompute): string {
   const warning = row.certification?.warning;

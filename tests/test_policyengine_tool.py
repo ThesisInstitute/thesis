@@ -206,6 +206,12 @@ REFUSED_MANIFESTS = {
     "core list names another package": _with(core=[{"name": "policyengine", "specifier": "==3.26.11"}]),
     "core listed twice": _with(core=BUILD_P_MANIFEST["compatible_core_packages"] * 2),
     "core list is an object": _with(core={"name": "policyengine-core", "specifier": "==3.26.11"}),
+    # Sol review r2, finding 3: an explicit null is present, so it is malformed,
+    # not "no constraint" (only an absent key or an empty list is).
+    "core list is null": _with() | {"compatible_core_packages": None},
+    "model list is null": _with() | {"compatible_model_packages": None},
+    # Compared as written, never normalized: the running version is measured unprefixed.
+    "model pin with a v prefix": _with(model=[{"name": "policyengine-us", "specifier": "==v1.764.6"}]),
     "model listed alongside another": _with(model=[
         {"name": "policyengine-us", "specifier": "==1.764.6"},
         {"name": "policyengine-uk", "specifier": "==2.0.0"}]),

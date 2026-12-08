@@ -277,14 +277,17 @@ uncertified run is inadmissible for a published number.
    provenance and reason, and no figure.
 3. **No hand-typed certification.** `attach_compute.py` verifies every
    submitted row. A row claiming `certified: true` must be grounded by its run's
-   artifacts (matched by model, reform, year and dataset); its certification
-   must equal that run's `compute_block` output, its versions and
-   `param_source` the measured artifact values, and its structured figures the
-   artifacts'. Tests require every committed bill row to be a registered,
+   artifacts (matched by model, reform, year and dataset), and they must be one
+   run: economy, compute-row and sweep agree on reform, data, measured stack,
+   validation, certification and every figure they share (Sol review r2 of
+   #392). Its certification must equal that run's `compute_block` output, its
+   versions and `param_source` the measured artifact values, and its structured
+   figures and ten-year window label the artifacts'. The prose fields are not
+   machine-checked. Tests require every committed bill row to be a registered,
    verified row.
 4. **The manifest is parsed strictly** (Sol review r1 of #392). A core range,
-   a malformed list, a duplicate or another package's entry refuses
-   certification instead of reading as "no constraint"; package names are
+   a malformed list, an explicit `null`, a duplicate or another package's entry
+   refuses certification instead of reading as "no constraint"; package names are
    checked, not assumed; `certified_stack` returns a copy of its cache. Both
    gates require string provenance, so they cannot disagree on JSON numbers or
    booleans.
