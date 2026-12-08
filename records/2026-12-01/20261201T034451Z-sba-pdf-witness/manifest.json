@@ -1,0 +1,95 @@
+{
+  "schemaVersion": "thesis_sba_pdf_witness_run_v1",
+  "retrievedAt": "2026-12-01T03:44:51Z",
+  "source": {
+    "entryUrl": "https://www.sba.gov/document/report-small-business-administration-loan-program-performance",
+    "allowedHosts": [
+      "legacy.sba.gov",
+      "www.sba.gov"
+    ],
+    "requiredSeries": [
+      "sba.disaster.loan_program.charge_off_amount",
+      "sba.disaster.loan_program.charge_off_rate_upb",
+      "sba.disaster.loan_program.post_charge_off_recovery"
+    ],
+    "parserContract": "scripts/sba_loan_performance.py:SBA_REPORT_SPECS:v3"
+  },
+  "outcome": "unchanged",
+  "ok": true,
+  "fetchEventPath": "fetch_event.json",
+  "bundle": {
+    "label": "FY25Q3",
+    "fiscalYear": 2025,
+    "quarter": 3,
+    "assetUrl": "https://legacy.sba.gov/sites/default/files/2025-09/WebsiteReports_FY25Q3.zip",
+    "rawSha256": "51d5571d03d028d5efd4b8b9c8d7984f55285d36202eb8f67afe8a3476bb1242",
+    "rawBytes": 1296419,
+    "periodCoverage": {
+      "periodType": "fiscal_year",
+      "displayedFiscalYears": [
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024,
+        2025
+      ],
+      "possibleCompletedFiscalYears": [
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ]
+    },
+    "reportAsOf": "2025-06-30",
+    "parserContract": "scripts/sba_loan_performance.py:SBA_REPORT_SPECS:v3"
+  },
+  "previousCompleteCapture": {
+    "runDirectory": "records/2026-08-08/20260808T050910Z-sba-pdf-witness",
+    "custodyRootPath": "records/2026-08-08/20260808T050910Z-sba-pdf-witness/custody_root.json",
+    "custodyRootSha256": "ee3b732af904621efff835f8e0056d3a3f02fda8f9d62cb4e142e1f1de64e4a8",
+    "bundleSha256": "51d5571d03d028d5efd4b8b9c8d7984f55285d36202eb8f67afe8a3476bb1242",
+    "bundleBytes": 1296419,
+    "bundleLabel": "FY25Q3",
+    "reportAsOf": "2025-06-30"
+  },
+  "failure": null,
+  "custodyInventoryVersion": 2,
+  "runMode": "sba_pdf_witness",
+  "manifestHashSemantics": "canonical-json-v1; exclude artifacts where artifactType=manifest and exclude custodyRootSha256",
+  "artifacts": [
+    {
+      "artifactType": "fetch_event",
+      "path": "records/2026-12-01/20261201T034451Z-sba-pdf-witness/fetch_event.json",
+      "sha256": "c217246b7a31db215e031ba156d7f1288bdae6f9dceb5b7c5a042d82992ed546",
+      "bytes": 2243,
+      "createdAt": "2026-12-01T03:44:51Z",
+      "canonicalJsonSha256": "bc63910a3c7599fa2716a200c5d71532a520201c0128d2fa4a0fe413a79ab937"
+    },
+    {
+      "artifactType": "landing_archive",
+      "path": "records/2026-12-01/20261201T034451Z-sba-pdf-witness/upstream/landing-page.html.gz",
+      "sha256": "6b158a4c99032d1135a52ecfcf1fb95334cb0926abed67ad2d163b6b8a30c84e",
+      "bytes": 7798,
+      "createdAt": "2026-12-01T03:44:51Z"
+    },
+    {
+      "artifactType": "manifest",
+      "path": "records/2026-12-01/20261201T034451Z-sba-pdf-witness/manifest.json",
+      "sha256": "5fd74674428a7e22010b890f66b4814e1e63e78999c597ab866d2d5c6dcf3f72",
+      "bytes": 2301,
+      "createdAt": "2026-12-01T03:44:51Z",
+      "hashMode": "canonical-json-v1; exclude artifacts where artifactType=manifest and exclude custodyRootSha256"
+    }
+  ],
+  "custodyRootSha256": "3d190c85b74e0d65ae4b6f1ae5fa8dd12214619948e08b72c5c71381ed3788dc"
+}

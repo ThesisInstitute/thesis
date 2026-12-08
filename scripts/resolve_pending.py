@@ -537,6 +537,11 @@ def utc_now() -> str:
     )
 
 
+def local_today() -> dt.date:
+    """The run's calendar day, which gates releases not yet reached; tests pin it."""
+    return dt.date.today()
+
+
 def fred_advance_value(
     series_id: str, week: str, vintage: str
 ) -> tuple[float | None, bytes | None, str, str]:
@@ -18217,7 +18222,7 @@ def _main() -> int:
     ledger_unit_refusals: list[str] = []
 
     fetched_rows: list[tuple[dict[str, Any], str, str, bytes, str, str]] = []
-    today = dt.date.today()
+    today = local_today()
     claims_vintages = ClaimsVintages()
     for ref, week, kind, source_vintage in todo:
         if ref in existing_ids:

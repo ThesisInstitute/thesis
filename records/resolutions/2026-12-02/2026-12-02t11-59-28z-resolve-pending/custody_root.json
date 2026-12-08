@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "thesis_custody_root_v1",
+  "custodyInventoryVersion": 2,
+  "runMode": "resolver",
+  "hashAlgorithm": "sha256",
+  "canonicalJson": "UTF-16 code-unit key order; ECMAScript JSON number/string encoding",
+  "artifacts": [
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/jts000000000000000jol-2026-12-02-2268104438fa62f7.json.gz",
+      "sha256": "df0baa8036b5b03122f8ce64b7bbd65086b2fd8496357cf4f54d4b3d8c6d1d4e",
+      "bytes": 370,
+      "createdAt": "2026-12-02T11:59:28Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/jts000000000000000qur-2026-12-02-65c5f79191f2417c.json.gz",
+      "sha256": "c2c76afc26b52aaf2363e4455947cce522d617b564de7fc58fe955733bec1f7a",
+      "bytes": 345,
+      "createdAt": "2026-12-02T11:59:28Z"
+    }
+  ],
+  "manifestWithoutCustodyRoot": {
+    "path": "manifest.json",
+    "excludedField": "custodyRootSha256",
+    "canonicalJsonSha256": "5190c8777914e44242824ff1421d168346ff6c4186195dfc03f2275836d201fd"
+  }
+}
