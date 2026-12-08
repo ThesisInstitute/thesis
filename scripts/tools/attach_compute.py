@@ -15,14 +15,15 @@ produced it). Row provenance should come from the audited call path
 
 Certification is never typed here: a row that claims `certified: true` must be
 grounded in GROUNDING by the artifacts of the run that produced it, and those
-artifacts must be one run (see _verify_row), not a pairing of runs, reforms or
-years. Its `certification` must equal, key for key, the block pe.compute_block
-emitted for that run; its versions and validation must equal what that run
-measured in-container; and every structured figure the card shows must equal
-the artifacts' within transcription rounding. The prose fields (result_summary,
-note) are not machine-checked. Every submitted row is checked, not just the
+artifacts must be one run, not a pairing of runs, reforms or years.
+_verify_row lists the checks: type-strict identity fields equal to the
+compute-row artifact; finite figures; the economy artifact's own arithmetic;
+the sweep's entry for the row's year equal to the economy artifact field by
+field; and each figure the card shows within transcription rounding. Every
+row field is checked or declared prose (ROW_PROSE: result_summary, note,
+source); any other field refuses. Every submitted row is checked, not just the
 first. A row whose certification is not certified may still attach without
-grounding (the page lists it with its reason and withholds every figure —
+grounding (the page lists it with a reason and withholds every figure —
 POLICYENGINE.md §0.2), but a row that claims `certified: true` without
 grounded, consistent provenance is refused.
 """
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -160,8 +162,24 @@ def _nonempty_str(value) -> bool:
     return isinstance(value, str) and value != ""
 
 
+def _json_same(a, b) -> bool:
+    """Type-strict JSON equality for identity fields. A boolean is never a number
+    (`True == 1` in Python, never in JSON or the page's gate); int and float are
+    one JSON number type; NaN equals nothing; objects compare key for key and
+    arrays in order."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_same(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
 def _drift(name: str, registry_val, artifact_val) -> None:
-    if registry_val != artifact_val:
+    if not _json_same(registry_val, artifact_val):
         raise SystemExit(f"DRIFT in {name}: registry {registry_val!r} != artifact {artifact_val!r} "
                          "— re-transcribe from the run artifact before attaching")
 
@@ -183,10 +201,18 @@ def _grounding_for(slug: str, provision_index: int, row: dict) -> dict[str, Path
     return None
 
 
+def _is_figure(value) -> bool:
+    """A figure is a finite JSON number: never a boolean, infinity or NaN (an
+    `inf` artifact figure would otherwise make every tolerance infinite)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def _close(name: str, registry_val, artifact_val, tol: float) -> str:
-    if not isinstance(registry_val, (int, float)) or isinstance(registry_val, bool):
-        raise SystemExit(f"DRIFT in {name}: registry {registry_val!r} is not a number")
-    if abs(registry_val - artifact_val) > tol:
+    if not _is_figure(artifact_val):
+        raise SystemExit(f"REFUSED: artifact {name} {artifact_val!r} is not a finite number")
+    if not _is_figure(registry_val):
+        raise SystemExit(f"DRIFT in {name}: registry {registry_val!r} is not a finite number")
+    if not abs(registry_val - artifact_val) <= tol:
         raise SystemExit(f"DRIFT in {name}: registry {registry_val} != artifact {artifact_val} "
                          "— re-transcribe from the run artifact before attaching")
     return name
@@ -195,6 +221,9 @@ def _close(name: str, registry_val, artifact_val, tol: float) -> str:
 def _money_tol(artifact_val: float) -> float:
     """Registry figures are transcriptions of artifact figures, so rounded."""
     return max(abs(artifact_val) * 1e-4, 1e-6)
+
+
+SHARE_TOL = 5e-5  # absolute, for shares transcribed to four decimals
 
 
 def _same_run_tol(artifact_val: float) -> float:
@@ -208,33 +237,110 @@ def _require(condition: bool, message: str) -> None:
         raise SystemExit(f"REFUSED: {message}")
 
 
+def _one_run(label: str, left: str, a, right: str, b) -> None:
+    """Two artifacts' copies of one figure of one run agree to float noise. Both
+    absent (None, as for a zero-baseline percentage) agree; a non-finite number
+    never does."""
+    if a is None and b is None:
+        return
+    _require(_is_figure(a) and _is_figure(b) and abs(a - b) <= _same_run_tol(b),
+             f"{label} {left} {a!r} != {right} {b!r} — the artifacts are not one run")
+
+
+def _dig(obj, path: tuple):
+    for key in path:
+        obj = obj.get(key) if isinstance(obj, dict) else None
+    return obj
+
+
 def _measured_run(label: str, name: str, artifact: dict, row: dict) -> None:
     """An economy or sweep artifact is admissible only as a run of THIS row:
-    same dataset, reform, measured versions and in-container validation."""
-    for key in ("dataset", "reform", "pe_us_version", "pe_core_version"):
+    same dataset, reform, engine and measured versions, validated in the
+    container against the model that ran, with no validation problems."""
+    for key in ("dataset", "reform", "engine", "pe_us_version", "pe_core_version"):
         _drift(f"{name} {key}", row.get(key), artifact.get(key))
-    validation = artifact.get("validation") or {}
+    validation = artifact.get("validation")
+    validation = validation if isinstance(validation, dict) else {}
     _drift(f"{name} param_source", row.get("param_source"), validation.get("param_source"))
     _require(artifact.get("versions_measured_in_container") is True,
              f"{label} {name} artifact does not carry versions measured in the container")
     _require(validation.get("checked_existence") is True,
              f"{label} {name} artifact's reform validation did not check parameter existence")
+    # The October sweep records no `problems` list; when one is recorded it must be empty.
+    _require("problems" not in validation or _json_same(validation["problems"], []),
+             f"{label} {name} artifact's reform validation reported problems "
+             f"{validation.get('problems')!r}")
+
+
+def _economy_consistent(label: str, econ: dict) -> None:
+    """The economy artifact's own arithmetic, as the driver computes it: the
+    budgetary impact is tax revenue less benefit spending, and the child-poverty
+    change and percentage follow from its baseline and reform rates."""
+    budget = econ.get("budget") if isinstance(econ.get("budget"), dict) else {}
+    tax, benefit = budget.get("tax_revenue_impact"), budget.get("benefit_spending_impact")
+    _require(_is_figure(tax) and _is_figure(benefit),
+             f"{label} economy tax and benefit impacts are not finite numbers")
+    _one_run(label, "economy budgetary_impact", budget.get("budgetary_impact"),
+             "its tax_revenue_impact - benefit_spending_impact", tax - benefit)
+    child = _dig(econ, ("poverty", "child"))
+    child = child if isinstance(child, dict) else {}
+    base, reform = child.get("baseline"), child.get("reform")
+    _require(_is_figure(base) and _is_figure(reform),
+             f"{label} economy child poverty rates are not finite numbers")
+    _one_run(label, "economy child poverty change", child.get("change"),
+             "its reform - baseline", reform - base)
+    _one_run(label, "economy child poverty pct_change", child.get("pct_change"),
+             "its change / baseline", (reform - base) / base if base else None)
+
+
+# A sweep year entry, field by field, and where the economy artifact of the same
+# year records the same quantity. The entry must carry exactly these fields, so
+# a field added later cannot ride along unchecked.
+SWEEP_YEAR_FIELDS = {
+    "budgetary_impact": ("budget", "budgetary_impact"),
+    "tax_revenue_impact": ("budget", "tax_revenue_impact"),
+    "benefit_spending_impact": ("budget", "benefit_spending_impact"),
+    "state_tax_revenue_impact": ("budget", "state_tax_revenue_impact"),
+    "child_poverty_baseline": ("poverty", "child", "baseline"),
+    "child_poverty_reform": ("poverty", "child", "reform"),
+}
+
+# What a grounded row's fields are checked against. Every field the row carries
+# must be in exactly one of these; any other field refuses, so a new field is
+# never silently unverified.
+ROW_FROM_ECONOMY = ("budgetary_impact", "poverty_child_pct_change", "beneficiaries_share")
+ROW_FROM_SWEEP = ("ten_year_budgetary_impact", "ten_year_window")
+ROW_PROSE = ("result_summary", "note", "source")  # shown as written; not machine-checked
+ROW_IDENTITY = ("model", "dataset", "pe_us_version", "pe_core_version", "param_source", "engine",
+                "reform", "year", "region", "status", "certification")  # must equal the compute row
 
 
 def _verify_row(label: str, row: dict, ground: dict[str, Path]) -> list[str]:
-    """Verify one grounded row against ONE run's artifacts. The compute-row
-    artifact names the run (model, reform, year, dataset). The economy artifact
-    must be that run (same identity and year, same figures to float noise); the
-    sweep must price the same reform on the same data, measured stack and
-    validation, and its entry for the row's year must equal the economy run's
-    figure. A GROUNDING entry that pairs artifacts of different reforms, data,
-    stacks or years is refused, not trusted. Every structured figure the
-    card shows is then checked: the single-year figures against the economy
-    artifact, the ten-year figure and its window label against the sweep.
-    The prose fields (`result_summary`, `note`) are not machine-checked."""
+    """Verify one grounded row against ONE run's artifacts. What it guards
+    against: a row drifting from its run (a hand edit, a stale transcription)
+    and artifacts of different runs paired as one (another reform, data, stack,
+    validation, certification or year). What it cannot detect: all three
+    artifacts edited consistently, since they are the only record of the run.
+
+      1. Every row field is checked against the compute-row artifact
+         (ROW_IDENTITY and any other field both carry, type-strict), against
+         the economy or sweep artifact (ROW_FROM_ECONOMY, ROW_FROM_SWEEP), or
+         is prose (ROW_PROSE, not machine-checked). Any other field refuses.
+      2. The economy artifact is that run: same identity and year, measured
+         stack, clean in-container validation, internally consistent, and its
+         figures equal the compute-row artifact's to float noise.
+      3. The sweep, when the row shows a ten-year figure or window, prices the
+         same reform on the same data and stack with the row's certification,
+         covers ten consecutive years including the row's, each year's
+         budgetary impact is its tax revenue less benefit spending, the years
+         re-sum to its total, and its entry for the row's year equals the
+         economy artifact field by field.
+      4. Every figure is a finite number, and each figure the card shows
+         matches its artifact within transcription rounding (money 1e-4
+         relative; shares 5e-5 absolute)."""
     econ_path, sweep_path, block_path = ground["economy"], ground["sweep"], ground["compute_row"]
-    has_ten_year = row.get("ten_year_budgetary_impact") is not None
-    required = [econ_path, block_path] + ([sweep_path] if has_ten_year else [])
+    needs_sweep = any(row.get(k) is not None for k in ROW_FROM_SWEEP)
+    required = [econ_path, block_path] + ([sweep_path] if needs_sweep else [])
     missing = [p.name for p in required if not p.exists()]
     if missing:
         raise SystemExit(f"REFUSED: {label} run artifacts missing: {', '.join(missing)}")
@@ -242,49 +348,56 @@ def _verify_row(label: str, row: dict, ground: dict[str, Path]) -> list[str]:
 
     # 1. The compute-row artifact: pe.compute_block's own output for the run.
     block = json.loads(block_path.read_text(encoding="utf-8"))
-    _drift("certification", row.get("certification"), block.get("certification"))
-    for key in ("model", "dataset", "pe_us_version", "pe_core_version", "param_source", "engine",
-                "reform", "year", "region", "status"):
+    checked_elsewhere = set(ROW_FROM_ECONOMY) | set(ROW_FROM_SWEEP) | set(ROW_PROSE)
+    for key in ROW_IDENTITY:
         _drift(key, row.get(key), block.get(key))
+    for key in row:
+        if key in ROW_IDENTITY or key in checked_elsewhere:
+            continue
+        _require(key in block, f"{label} row field {key!r} is neither checked against the run "
+                 "artifacts nor declared prose")
+        _drift(key, row[key], block[key])
 
     # 2. The economy artifact must be that run, for that year.
     econ = json.loads(econ_path.read_text(encoding="utf-8"))
     _measured_run(label, "economy", econ, row)
     _drift("economy year", row.get("year"), econ.get("year"))
-    econ_budget = econ["budget"]["budgetary_impact"]
-    econ_poverty = econ["poverty"]["child"]["pct_change"]
-    for name, block_val, econ_val in (("budgetary_impact", block.get("budgetary_impact"), econ_budget),
-                                      ("poverty_child_pct_change", block.get("poverty_child_pct_change"),
-                                       econ_poverty)):
-        _require(isinstance(block_val, (int, float)) and abs(block_val - econ_val) <= _same_run_tol(econ_val),
-                 f"{label} compute-row {name} {block_val!r} != economy artifact {econ_val!r} "
-                 "— the artifacts are not one run")
+    _economy_consistent(label, econ)
+    econ_budget = _dig(econ, ("budget", "budgetary_impact"))
+    econ_poverty = _dig(econ, ("poverty", "child", "pct_change"))
+    _one_run(label, "compute-row budgetary_impact", block.get("budgetary_impact"),
+             "economy artifact", econ_budget)
+    _one_run(label, "compute-row poverty_child_pct_change", block.get("poverty_child_pct_change"),
+             "economy artifact", econ_poverty)
 
-    # 3. Single-year figures, as transcribed.
+    # 4a. Single-year figures, as transcribed.
     if row.get("budgetary_impact") is not None:
         verified.append(_close("budgetary_impact", row["budgetary_impact"], econ_budget,
-                               _money_tol(econ_budget)))
+                               _money_tol(econ_budget) if _is_figure(econ_budget) else 0.0))
     if row.get("poverty_child_pct_change") is not None:
         verified.append(_close("poverty_child_pct_change", row["poverty_child_pct_change"],
-                               econ_poverty, _money_tol(econ_poverty)))
+                               econ_poverty,
+                               _money_tol(econ_poverty) if _is_figure(econ_poverty) else 0.0))
     if row.get("beneficiaries_share") is not None:
-        shares = econ["intra_decile"]["all"]
-        artifact = shares["gain_more_5pct"] + shares["gain_less_5pct"]
-        verified.append(_close("beneficiaries_share", row["beneficiaries_share"], artifact, 5e-5))
+        gain = [_dig(econ, ("intra_decile", "all", k)) for k in ("gain_more_5pct", "gain_less_5pct")]
+        _require(all(_is_figure(g) for g in gain),
+                 f"{label} economy intra_decile gain shares are not finite numbers")
+        verified.append(_close("beneficiaries_share", row["beneficiaries_share"], sum(gain), SHARE_TOL))
 
-    # 4. The ten-year figure: a sweep of the same reform on the same stack,
-    # covering ten consecutive years that include the row's year, whose years
-    # re-sum to its total and whose row-year entry is the economy run's figure.
-    if has_ten_year:
+    # 3. The sweep: the same reform on the same stack, one entry per year.
+    if needs_sweep:
         sweep = json.loads(sweep_path.read_text(encoding="utf-8"))
         _measured_run(label, "sweep", sweep, row)
         if _claims_certification(row):
-            sweep_cert = sweep.get("certification") or {}
+            sweep_cert = sweep.get("certification")
+            sweep_cert = sweep_cert if isinstance(sweep_cert, dict) else {}
             _require(sweep_cert.get("certified") is True,
                      "row is certified but the ten-year sweep is not — "
                      f"{sweep_cert.get('warning') or 'sweep carries no certification'}")
             _drift("sweep certification", row.get("certification"), sweep_cert)
-        years = sweep.get("years") or []
+        years = sweep.get("years")
+        _require(isinstance(years, list) and all(isinstance(y, dict) for y in years),
+                 f"{label} sweep years are not a list of entries")
         numbers = [y.get("year") for y in years]
         _require(len(numbers) == 10
                  and all(isinstance(n, int) and not isinstance(n, bool) for n in numbers)
@@ -292,19 +405,30 @@ def _verify_row(label: str, row: dict, ground: dict[str, Path]) -> list[str]:
                  f"{label} sweep years {numbers} are not ten consecutive years")
         _require(row.get("year") in numbers,
                  f"{label} row year {row.get('year')} is outside the sweep's {numbers[0]}-{numbers[-1]}")
-        total = sweep["ten_year_budgetary_impact"]
+        for entry in years:
+            y = entry["year"]
+            _require(set(entry) == {"year"} | set(SWEEP_YEAR_FIELDS),
+                     f"{label} sweep {y} entry carries {sorted(entry)}, not the recorded fields")
+            tax, benefit = entry["tax_revenue_impact"], entry["benefit_spending_impact"]
+            _require(_is_figure(tax) and _is_figure(benefit),
+                     f"{label} sweep {y} tax and benefit impacts are not finite numbers")
+            _one_run(label, f"sweep {y} budgetary_impact", entry["budgetary_impact"],
+                     "its tax_revenue_impact - benefit_spending_impact", tax - benefit)
+        same_year = years[numbers.index(row["year"])]
+        for field, path in SWEEP_YEAR_FIELDS.items():
+            _one_run(label, f"sweep {row['year']} {field}", same_year[field],
+                     f"economy {'.'.join(path)}", _dig(econ, path))
+        total = sweep.get("ten_year_budgetary_impact")
+        _require(_is_figure(total), f"{label} sweep total {total!r} is not a finite number")
         resum = sum(y["budgetary_impact"] for y in years)
         _require(abs(resum - total) <= _same_run_tol(total),
                  f"{label} sweep years re-sum to {resum}, not its total {total}")
-        same_year = years[numbers.index(row["year"])]["budgetary_impact"]
-        _require(abs(same_year - econ_budget) <= _same_run_tol(econ_budget),
-                 f"{label} sweep {row['year']} figure {same_year} != economy artifact {econ_budget} "
-                 "— the artifacts are not one run")
-        verified.append(_close("ten_year_budgetary_impact", row["ten_year_budgetary_impact"],
-                               total, _money_tol(total)))
-        window = f"{numbers[0]}-{numbers[-1]}"
+        # 4b. The ten-year figure and its window label, as transcribed.
+        if row.get("ten_year_budgetary_impact") is not None:
+            verified.append(_close("ten_year_budgetary_impact", row["ten_year_budgetary_impact"],
+                                   total, _money_tol(total)))
         if row.get("ten_year_window") is not None:
-            _drift("ten_year_window", row.get("ten_year_window"), window)
+            _drift("ten_year_window", row.get("ten_year_window"), f"{numbers[0]}-{numbers[-1]}")
             verified.append("ten_year_window")
     return verified
 

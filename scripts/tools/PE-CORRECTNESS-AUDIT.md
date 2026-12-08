@@ -270,27 +270,35 @@ uncertified run is inadmissible for a published number.
    running model. `modal_economy.py` ships the wrapper into the container,
    which runs `pe.require_runtime_stack` and `pe.validate_reform` before any
    microsim and reports what it measured. The local preflight is never
-   recorded. Hosted-API runs no longer record the local machine's version.
+   recorded. Hosted-API runs no longer record the local machine's version. A
+   run that did not complete certifies nothing, and the driver refuses to
+   record a container result for another reform, year or build, or one whose
+   validation reported problems.
 2. **Published pages withhold uncertified figures.** One gate,
    `isPublishableCompute` / `publishable_compute_row`, pinned to
    `tests/fixtures/compute_publishability_cases.json`. A failing row lists its
-   provenance and reason, and no figure.
+   provenance and a fixed reason sentence (never the record's own text), and
+   no figure.
 3. **No hand-typed certification.** `attach_compute.py` verifies every
    submitted row. A row claiming `certified: true` must be grounded by its run's
    artifacts (matched by model, reform, year and dataset), and they must be one
-   run: economy, compute-row and sweep agree on reform, data, measured stack,
-   validation, certification and every figure they share (Sol review r2 of
-   #392). Its certification must equal that run's `compute_block` output, its
-   versions and `param_source` the measured artifact values, and its structured
-   figures and ten-year window label the artifacts'. The prose fields are not
-   machine-checked. Tests require every committed bill row to be a registered,
-   verified row.
-4. **The manifest is parsed strictly** (Sol review r1 of #392). A core range,
-   a malformed list, an explicit `null`, a duplicate or another package's entry
-   refuses certification instead of reading as "no constraint"; package names are
-   checked, not assumed; `certified_stack` returns a copy of its cache. Both
-   gates require string provenance, so they cannot disagree on JSON numbers or
-   booleans.
+   run, as POLICYENGINE.md §0.2 lists check by check: type-strict identity
+   fields; finite figures; the economy artifact's own arithmetic; the sweep's
+   entry for the row's year equal to the economy artifact field by field; and
+   each figure the card shows within transcription rounding. A test changes
+   every field of the row and of each artifact, one at a time, and requires a
+   refusal except for a declared list of fields that the page never shows and
+   no other artifact records (and the prose). The guard catches drift and
+   mis-pairing; it cannot catch all three artifacts edited consistently. Tests
+   require every committed bill row to be a registered, verified row.
+4. **The manifest is parsed strictly** (Sol review r1 of #392; hunt r3). It is
+   read at the build's own revision, not `main`, must declare that build, and
+   may not repeat a key. A core range, a malformed list, an explicit `null`, a
+   duplicate entry or another package's entry refuses certification instead of
+   reading as "no constraint"; package names are checked, not assumed;
+   `certified_stack` returns a copy of its cache, and a failed fetch is retried
+   rather than cached. Both gates require string provenance, so they cannot
+   disagree on JSON numbers or booleans.
 
 **Re-run, 2026-10-22, Modal** (2026: `ap-3hNH8qQe8MgQudwigCL6fh`; sweep:
 `ap-pC0HjguLRapdnimfkCfcEV`): measured `policyengine-us==1.764.6` +

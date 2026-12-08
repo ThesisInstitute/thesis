@@ -39,17 +39,30 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 /**
- * The reason line a withheld card shows. certification_note writes warnings
- * without figures; a warning that carries a dollar sign or is not a string is
- * not shown, so the reason line never displays a dollar figure. (Other
- * provenance strings display as recorded; the registry-equality test, not the
- * card, keeps those honest — POLICYENGINE.md §0.2.)
+ * The reason line a withheld card shows: one of a fixed set of sentences,
+ * chosen by comparing the record's fields, never text taken from the record.
+ * A warning or version string is free text a hand edit could fill with a
+ * figure, so none is interpolated; the record keeps its warning for audit.
  */
 export function withheldReason(row: BillCompute): string {
-  const warning = row.certification?.warning;
-  if (typeof warning === "string" && warning !== "" && !warning.includes("$")) return warning;
-  if (warning != null) return "This run's certification warning is withheld with its figures.";
-  return row.certification
-    ? "The certification record does not match this run's provenance."
-    : "This run carries no certification.";
+  const c = row.certification;
+  if (!c || typeof c !== "object") return "This run carries no certification.";
+  if (row.status !== "ok") return "This run did not complete, so it certifies nothing.";
+  if (c.certified === true) return "The certification record does not match this run's provenance.";
+  const certified = c.certified_model_version;
+  const running = c.running_model_version;
+  if (!isNonEmptyString(certified)) {
+    return "The data build's release manifest certifies no model version.";
+  }
+  if (running !== certified) {
+    return "The model version that ran is not the one the data build certifies.";
+  }
+  const certifiedCore = c.certified_core_version;
+  if (isNonEmptyString(certifiedCore) && c.running_core_version !== certifiedCore) {
+    return "The core version that ran is not the one the data build certifies.";
+  }
+  if (c.validated_against !== `policyengine-us@${running}`) {
+    return "The reform was not validated against the model that ran.";
+  }
+  return "This run is not certified for its data build.";
 }

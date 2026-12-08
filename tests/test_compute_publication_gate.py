@@ -21,6 +21,7 @@ import ast
 import copy
 import importlib
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -130,7 +131,7 @@ def _sole_exact_pin(entries, package):
 @given(model=_entries(_US_NAMES), core=_entries(_CORE_NAMES),
        running=st.sampled_from(["1.764.6", "1.784.3"]), running_core=CORES)
 def test_certified_iff_manifest_pins_exactly_what_ran(monkeypatch, model, core, running, running_core):
-    manifest = {}
+    manifest = {"build": {"build_id": "probe"}}
     if model != ABSENT:
         manifest["compatible_model_packages"] = model
     if core != ABSENT:
@@ -147,6 +148,7 @@ def test_certified_iff_manifest_pins_exactly_what_ran(monkeypatch, model, core, 
             return json.dumps(manifest).encode()
 
     monkeypatch.setattr(pe, "_CERT_CACHE", {})
+    monkeypatch.setattr(pe, "_FETCH_PROBLEM", {})
     monkeypatch.setattr(pe.urllib.request, "urlopen", lambda *a, **k: _Response())
     note = pe.certification_note("probe", running, running_core_version=running_core,
                                  validated_against=f"policyengine-us@{running}")
@@ -164,17 +166,18 @@ def test_certified_iff_manifest_pins_exactly_what_ran(monkeypatch, model, core, 
 @settings(max_examples=400, deadline=None,
           suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(stack=STACKS, running=VERSIONS, core=CORES, source=SOURCES,
-       checked=st.booleans(), engine=st.sampled_from(["modal", "local", "api"]))
+       checked=st.booleans(), engine=st.sampled_from(["modal", "local", "api"]),
+       status=st.sampled_from(["ok", "error", "pending"]))
 def test_gate_agrees_with_compute_block_certification(
-        monkeypatch, stack, running, core, source, checked, engine):
+        monkeypatch, stack, running, core, source, checked, engine, status):
     monkeypatch.setattr(pe, "certified_stack", lambda build=None: stack)
-    run = pe.EconomyRun("ok", 2026, "us", "us", REFORM, None, 2,
+    run = pe.EconomyRun(status, 2026, "us", "us", REFORM, None, 2,
                         impact={"budgetary_impact": -1.0e9}, engine=engine,
                         dataset="build-x", pe_us_version=running, pe_core_version=core,
                         param_source=source or "", checked_existence=checked)
     row = pe.compute_block(run)
     assert attach.publishable_compute_row(row) is row["certification"]["certified"]
-    if engine == "api":
+    if engine == "api" or status != "ok":  # hunt r3, finding 4: an incomplete run never certifies
         assert row["certification"]["certified"] is False
 
 
@@ -330,95 +333,290 @@ def _sweep_shift(sweep):
         y["year"] += 1
 
 
-def _move_first_year(sweep, rel):
-    """Change the first year's figure and the total together, so the sweep still
-    re-sums and only its agreement with the economy run breaks."""
+def _move_first_year(data, rel):
+    """Move the sweep's first-year figure, its tax revenue and the total together,
+    so the sweep stays internally consistent and only its agreement with the
+    economy run breaks."""
+    sweep = data["sweep"]
     delta = sweep["years"][0]["budgetary_impact"] * rel
     sweep["years"][0]["budgetary_impact"] += delta
+    sweep["years"][0]["tax_revenue_impact"] += delta
     sweep["ten_year_budgetary_impact"] += delta
 
 
-def _sweep_2027_as_2026(sweep, econ):
-    econ["year"] = 2027
-    econ["budget"]["budgetary_impact"] = sweep["years"][1]["budgetary_impact"]
+def _economy_2027_under_2026_row(data, row):
+    data["economy"]["year"] = 2027
+    data["economy"]["budget"]["budgetary_impact"] = data["sweep"]["years"][1]["budgetary_impact"]
+    row["budgetary_impact"] = data["economy"]["budget"]["budgetary_impact"]
 
 
-# case: (which artifact, change, the refusal it must hit). Pinning the message
-# makes each case exercise its own check, not a later one that happens to fire.
+def _economy_figure_not_compute_row(data, row):
+    budget = data["economy"]["budget"]
+    budget["budgetary_impact"] *= 1.00001
+    budget["tax_revenue_impact"] = budget["budgetary_impact"] + budget["benefit_spending_impact"]
+
+
+def _economy_infinite_budget(data, row):
+    # Review r3 probe: an `inf` economy figure made every tolerance infinite.
+    data["economy"]["budget"]["budgetary_impact"] = math.inf
+    data["compute_row"]["budgetary_impact"] = row["budgetary_impact"] = 123.0
+
+
+def _economy_poverty_of_2027(data, row):
+    # Review r3 probe: the 2027 child-poverty rates inside the 2026 economy run,
+    # consistent with the compute row and the registry row.
+    later = data["sweep"]["years"][1]
+    base, reform = later["child_poverty_baseline"], later["child_poverty_reform"]
+    change = (reform - base) / base
+    data["economy"]["poverty"]["child"] = {"baseline": base, "reform": reform,
+                                          "change": reform - base, "pct_change": change}
+    data["compute_row"]["poverty_child_pct_change"] = row["poverty_child_pct_change"] = change
+
+
+def _only(which, change):
+    return lambda data, row: change(data[which])
+
+
+_OTHER_REFORM = {"gov.x": {"2026-01-01.2100-12-31": 1}}
+
+# case: (change to the copied artifacts and the row, the refusal it must hit).
+# Pinning the message makes each case exercise its own check, not a later one
+# that happens to fire.
 CROSS_RUN = {
-    # The review's probe: a 2027 economy run under the 2026 compute-row.
-    "economy-2027-under-2026-row": ("both", _sweep_2027_as_2026, r"DRIFT in economy year"),
-    "economy-other-reform": ("economy", lambda e: e.__setitem__("reform", {"gov.x": {"2026-01-01.2100-12-31": 1}}),
+    # Sol review r2, finding 1: a 2027 economy run under the 2026 compute-row.
+    "economy-2027-under-2026-row": (_economy_2027_under_2026_row, r"DRIFT in economy year"),
+    "economy-other-reform": (_only("economy", lambda e: e.__setitem__("reform", _OTHER_REFORM)),
                              r"DRIFT in economy reform"),
-    "economy-other-dataset": ("economy", lambda e: e.__setitem__("dataset", "populace-other-build"),
+    "economy-other-dataset": (_only("economy", lambda e: e.__setitem__("dataset", "populace-other-build")),
                               r"DRIFT in economy dataset"),
-    "economy-other-core": ("economy", lambda e: e.__setitem__("pe_core_version", "3.23.6"),
+    "economy-other-core": (_only("economy", lambda e: e.__setitem__("pe_core_version", "3.23.6")),
                            r"DRIFT in economy pe_core_version"),
-    "economy-unmeasured": ("economy", lambda e: e.__setitem__("versions_measured_in_container", False),
+    "economy-other-engine": (_only("economy", lambda e: e.__setitem__("engine", "local")),
+                             r"DRIFT in economy engine"),
+    "economy-unmeasured": (_only("economy", lambda e: e.__setitem__("versions_measured_in_container", False)),
                            r"economy artifact does not carry versions measured"),
-    "economy-unchecked-validation": ("economy", lambda e: e["validation"].__setitem__("checked_existence", False),
-                                     r"economy artifact's reform validation did not check"),
-    "economy-off-version-validation": ("economy", lambda e: e["validation"].__setitem__(
-        "param_source", "policyengine-us@1.784.3"), r"DRIFT in economy param_source"),
-    "economy-figure-not-compute-row": ("economy", lambda e: e["budget"].__setitem__(
-        "budgetary_impact", e["budget"]["budgetary_impact"] * 1.00001),
-        r"compute-row budgetary_impact .* != economy artifact"),
+    "economy-unchecked-validation": (_only("economy", lambda e: e["validation"].__setitem__(
+        "checked_existence", False)), r"economy artifact's reform validation did not check"),
+    # Hunt r3, finding 4.
+    "economy-validation-problems": (_only("economy", lambda e: e["validation"].__setitem__(
+        "problems", ["unknown parameter"])), r"economy artifact's reform validation reported problems"),
+    "economy-off-version-validation": (_only("economy", lambda e: e["validation"].__setitem__(
+        "param_source", "policyengine-us@1.784.3")), r"DRIFT in economy param_source"),
+    "economy-figure-not-compute-row": (_economy_figure_not_compute_row,
+                                       r"compute-row budgetary_impact .* != economy artifact"),
+    "economy-arithmetic": (_only("economy", lambda e: e["budget"].__setitem__(
+        "tax_revenue_impact", e["budget"]["tax_revenue_impact"] * 1.00001)),
+        r"economy budgetary_impact .* != its tax_revenue_impact - benefit_spending_impact"),
+    "economy-infinite-budget": (_economy_infinite_budget, r"economy budgetary_impact inf"),
+    "economy-nan-poverty": (_only("economy", lambda e: e["poverty"]["child"].__setitem__(
+        "pct_change", math.nan)), r"economy child poverty pct_change nan"),
+    "economy-poverty-of-2027": (_economy_poverty_of_2027,
+                                r"sweep 2026 child_poverty_baseline .* != economy poverty\.child\.baseline"),
+    "economy-nan-gain-share": (_only("economy", lambda e: e["intra_decile"]["all"].__setitem__(
+        "gain_more_5pct", math.nan)), r"gain shares are not finite"),
     # The compute-row artifact alone moves: only the one-run reconciliation sees it.
-    "compute-row-budget-not-economy": ("compute_row", lambda b: b.__setitem__(
-        "budgetary_impact", b["budgetary_impact"] * 1.00001),
+    "compute-row-budget-not-economy": (_only("compute_row", lambda b: b.__setitem__(
+        "budgetary_impact", b["budgetary_impact"] * 1.00001)),
         r"compute-row budgetary_impact .* != economy artifact"),
-    "compute-row-poverty-not-economy": ("compute_row", lambda b: b.__setitem__(
-        "poverty_child_pct_change", b["poverty_child_pct_change"] + 1e-6),
+    "compute-row-poverty-not-economy": (_only("compute_row", lambda b: b.__setitem__(
+        "poverty_child_pct_change", b["poverty_child_pct_change"] + 1e-6)),
         r"compute-row poverty_child_pct_change .* != economy artifact"),
-    "sweep-other-reform": ("sweep", lambda w: w.__setitem__("reform", {"gov.x": {"2026-01-01.2100-12-31": 1}}),
+    # Hunt r3, finding 5: `1 == True` in Python, never in JSON.
+    "compute-row-certified-is-1": (_only("compute_row", lambda b: b["certification"].__setitem__(
+        "certified", 1)), r"DRIFT in certification"),
+    "sweep-other-reform": (_only("sweep", lambda w: w.__setitem__("reform", _OTHER_REFORM)),
                            r"DRIFT in sweep reform"),
-    "sweep-unmeasured": ("sweep", lambda w: w.__setitem__("versions_measured_in_container", False),
+    "sweep-unmeasured": (_only("sweep", lambda w: w.__setitem__("versions_measured_in_container", False)),
                          r"sweep artifact does not carry versions measured"),
-    "sweep-off-version-validation": ("sweep", lambda w: w["validation"].__setitem__(
-        "param_source", "policyengine-us@1.784.3"), r"DRIFT in sweep param_source"),
-    "sweep-other-certification": ("sweep", lambda w: w["certification"].__setitem__(
-        "validated_against", "policyengine-us@1.784.3"), r"DRIFT in sweep certification"),
-    "sweep-years-shifted": ("sweep", _sweep_shift, r"row year 2026 is outside the sweep's"),
-    "sweep-nine-years": ("sweep", lambda w: w.__setitem__("years", w["years"][:9]),
+    "sweep-off-version-validation": (_only("sweep", lambda w: w["validation"].__setitem__(
+        "param_source", "policyengine-us@1.784.3")), r"DRIFT in sweep param_source"),
+    "sweep-other-certification": (_only("sweep", lambda w: w["certification"].__setitem__(
+        "validated_against", "policyengine-us@1.784.3")), r"DRIFT in sweep certification"),
+    "sweep-years-shifted": (_only("sweep", _sweep_shift), r"row year 2026 is outside the sweep's"),
+    "sweep-nine-years": (_only("sweep", lambda w: w.__setitem__("years", w["years"][:9])),
                          r"are not ten consecutive years"),
-    "sweep-total-not-its-years": ("sweep", lambda w: w.__setitem__(
-        "ten_year_budgetary_impact", w["ten_year_budgetary_impact"] * 1.00001), r"sweep years re-sum to"),
-    "sweep-row-year-not-economy": ("sweep", lambda w: _move_first_year(w, 1e-5),
-                                   r"sweep 2026 figure .* != economy artifact"),
+    "sweep-total-not-its-years": (_only("sweep", lambda w: w.__setitem__(
+        "ten_year_budgetary_impact", w["ten_year_budgetary_impact"] * 1.00001)), r"sweep years re-sum to"),
+    "sweep-infinite-total": (_only("sweep", lambda w: w.__setitem__("ten_year_budgetary_impact", math.inf)),
+                             r"sweep total inf is not a finite number"),
+    "sweep-row-year-not-economy": (lambda data, row: _move_first_year(data, 1e-5),
+                                   r"sweep 2026 budgetary_impact .* != economy budget\.budgetary_impact"),
+    # Hunt r3, finding 2: the 2027 child-poverty result in the sweep's 2026 entry.
+    "sweep-poverty-of-2027": (_only("sweep", lambda w: w["years"][0].__setitem__(
+        "child_poverty_reform", w["years"][1]["child_poverty_reform"])),
+        r"sweep 2026 child_poverty_reform .* != economy poverty\.child\.reform"),
+    "sweep-other-year-arithmetic": (_only("sweep", lambda w: w["years"][3].__setitem__(
+        "tax_revenue_impact", w["years"][3]["tax_revenue_impact"] * 1.00001)),
+        r"sweep 2029 budgetary_impact .* != its tax_revenue_impact - benefit_spending_impact"),
+    "sweep-unrecorded-field": (_only("sweep", lambda w: w["years"][2].__setitem__("note", "x")),
+                               r"sweep 2028 entry carries .* not the recorded fields"),
 }
 
+KEY = ("s3596-119", 0)
 
-def _ground_copies(monkeypatch, tmp_path, which=None, change=None):
-    (ground,) = attach.GROUNDING[("s3596-119", 0)]
+
+def _ground_copies(monkeypatch, tmp_path, change=None):
+    """Copy the committed artifacts (changed by `change`), point GROUNDING at the
+    copies, and return the registry rows (changed with them)."""
+    (ground,) = attach.GROUNDING[KEY]
     data = {k: json.loads(v.read_text(encoding="utf-8")) for k, v in ground.items()}
-    if which == "both":
-        change(data["sweep"], data["economy"])
-    elif which:
-        change(data[which])
+    rows = copy.deepcopy(attach.ROWS[KEY])
+    if change:
+        change(data, rows[0])
     copies = {}
     for k, value in data.items():
         copies[k] = tmp_path / f"{k}.json"
         copies[k].write_text(json.dumps(value), encoding="utf-8")
-    monkeypatch.setitem(attach.GROUNDING, ("s3596-119", 0), [copies])
+    monkeypatch.setitem(attach.GROUNDING, KEY, [copies])
+    return rows
 
 
 def test_copied_artifacts_still_verify(monkeypatch, tmp_path):
-    _ground_copies(monkeypatch, tmp_path)
-    attach._verify_against_artifacts("s3596-119", 0, attach.ROWS[("s3596-119", 0)])
+    rows = _ground_copies(monkeypatch, tmp_path)
+    attach._verify_against_artifacts(*KEY, rows)
 
 
 @pytest.mark.parametrize("case", CROSS_RUN, ids=list(CROSS_RUN))
 def test_grounding_refuses_artifacts_of_another_run(monkeypatch, tmp_path, case):
-    which, change, refusal = CROSS_RUN[case]
-    _ground_copies(monkeypatch, tmp_path, which, change)
-    rows = copy.deepcopy(attach.ROWS[("s3596-119", 0)])
-    if case == "economy-2027-under-2026-row":
-        # The registry row transcribes the 2027 figure, as in the review's probe.
-        (econ,) = [json.loads(p.read_text()) for k, p in attach.GROUNDING[("s3596-119", 0)][0].items()
-                   if k == "economy"]
-        rows[0]["budgetary_impact"] = econ["budget"]["budgetary_impact"]
+    change, refusal = CROSS_RUN[case]
+    rows = _ground_copies(monkeypatch, tmp_path, change)
     with pytest.raises(SystemExit, match=refusal):
-        attach._verify_against_artifacts("s3596-119", 0, rows)
+        attach._verify_against_artifacts(*KEY, rows)
+
+
+# --------------------------------------------------------------------------- #
+# I5's boundary, leaf by leaf: change any single field of the row or of one of  #
+# its three artifacts, and the row is refused, unless the field is declared     #
+# unchecked here. The declared list is the whole of what the guard leaves open. #
+# --------------------------------------------------------------------------- #
+_GAIN_SHARES = {"gain_more_5pct", "gain_less_5pct"}
+_COMPUTE_ROW_ONLY = {"baseline_policy_id", "reform_policy_id", "caveat", "provision_title",
+                     "result_summary"}  # not carried by the registry row, or prose
+_SWEEP_OTHER_YEAR_ONLY = {"state_tax_revenue_impact", "child_poverty_baseline", "child_poverty_reform"}
+
+
+def _unchecked(which, path):
+    """Fields neither shown on the page nor recorded by another artifact (or prose)."""
+    head = path[0]
+    if which == "row":
+        return head in attach.ROW_PROSE
+    if which == "compute_row":
+        return head in _COMPUTE_ROW_ONLY
+    if which == "economy":
+        if head in ("decile", "inequality"):
+            return True
+        if head == "intra_decile":
+            return not (path[1] == "all" and path[2] in _GAIN_SHARES)
+        if head == "poverty":
+            return path[1] in ("all", "deep_child")
+        if head == "budget":
+            return path[1] in ("household_net_income_delta", "baseline_net_income", "households")
+        return False
+    # The sweep's other years: only their budget arithmetic and the total are checkable.
+    return head == "years" and path[1] != 0 and path[2] in _SWEEP_OTHER_YEAR_ONLY
+
+
+def _leaves(obj, path=()):
+    if isinstance(obj, dict) and obj:
+        for key, value in obj.items():
+            yield from _leaves(value, path + (key,))
+    elif isinstance(obj, list) and obj:
+        for index, value in enumerate(obj):
+            yield from _leaves(value, path + (index,))
+    else:
+        yield path, obj
+
+
+def _variants(value):
+    """A different value, a type-confused twin, and (for numbers) inf and NaN.
+
+    The different number clears every tolerance the guard allows: +1,000 is
+    beyond float noise (1e-9 relative of a ~$2B figure is ~$2) even where the
+    original is 0, and 1% is beyond transcription rounding.
+    """
+    if isinstance(value, bool):
+        return [not value, int(value)]
+    if isinstance(value, (int, float)):
+        return [value * 1.01 + 1000, str(value), math.inf, math.nan]
+    if isinstance(value, str):
+        return [value + "x", 1]
+    if value is None:
+        return [0, "x"]
+    if value == []:
+        return [["x"]]
+    if value == {}:
+        return [{"x": 1}]
+    raise AssertionError(f"unexpected leaf {value!r}")
+
+
+def _set(obj, path, value):
+    for key in path[:-1]:
+        obj = obj[key]
+    obj[path[-1]] = value
+
+
+def test_every_field_is_checked_or_declared_unchecked(monkeypatch, tmp_path, capsys):
+    (ground,) = attach.GROUNDING[KEY]
+    base = {k: json.loads(v.read_text(encoding="utf-8")) for k, v in ground.items()}
+    (row,) = attach.ROWS[KEY]
+    paths = {k: tmp_path / f"{k}.json" for k in base}
+    monkeypatch.setitem(attach.GROUNDING, KEY, [paths])
+
+    def verdict(data, r):
+        for k, value in data.items():
+            paths[k].write_text(json.dumps(value), encoding="utf-8")  # NaN/Infinity round-trip
+        try:
+            attach._verify_against_artifacts(*KEY, [r])
+        except SystemExit:
+            return "refused"
+        return "attached"
+
+    assert verdict(base, row) == "attached"
+    wrong, tried = [], 0
+    for which in ("row", "compute_row", "economy", "sweep"):
+        for path, value in _leaves(row if which == "row" else base[which]):
+            for variant in _variants(value):
+                data, r = copy.deepcopy((base, row))
+                _set(r if which == "row" else data[which], path, variant)
+                want = "attached" if _unchecked(which, path) else "refused"
+                got = verdict(data, r)
+                tried += 1
+                if got != want:
+                    wrong.append(f"{which}{list(path)} = {variant!r}: {got}, expected {want}")
+    capsys.readouterr()
+    assert tried > 600, tried
+    assert not wrong, "\n".join(wrong[:30])
+
+
+# --------------------------------------------------------------------------- #
+# transcription rounding, pinned on both sides of the stated tolerance          #
+# (hunt r3, finding 7: a tenfold looser money tolerance passed every test)      #
+# --------------------------------------------------------------------------- #
+def _artifact_figures():
+    (ground,) = attach.GROUNDING[KEY]
+    econ = json.loads(ground["economy"].read_text(encoding="utf-8"))
+    sweep = json.loads(ground["sweep"].read_text(encoding="utf-8"))
+    shares = econ["intra_decile"]["all"]
+    money = lambda v: max(abs(v) * 1e-4, 1e-6)  # the stated rule, not the module's
+    return [
+        ("budgetary_impact", econ["budget"]["budgetary_impact"], money(econ["budget"]["budgetary_impact"])),
+        ("poverty_child_pct_change", econ["poverty"]["child"]["pct_change"],
+         money(econ["poverty"]["child"]["pct_change"])),
+        ("ten_year_budgetary_impact", sweep["ten_year_budgetary_impact"],
+         money(sweep["ten_year_budgetary_impact"])),
+        ("beneficiaries_share", shares["gain_more_5pct"] + shares["gain_less_5pct"], 5e-5),
+    ]
+
+
+@pytest.mark.parametrize("field, artifact, tol", _artifact_figures(),
+                         ids=[f[0] for f in _artifact_figures()])
+def test_transcription_tolerance_is_exactly_as_stated(field, artifact, tol):
+    for factor in (0.5, -0.5):
+        attach._verify_against_artifacts(*KEY, _mutated(lambda r: r.__setitem__(field, artifact + factor * tol)))
+    for factor in (2.0, -2.0):
+        with pytest.raises(SystemExit, match=f"DRIFT in {field}"):
+            attach._verify_against_artifacts(*KEY, _mutated(
+                lambda r: r.__setitem__(field, artifact + factor * tol)))
 
 
 def test_ten_year_window_must_be_the_sweeps_years():
@@ -512,9 +710,13 @@ def test_container_reports_measured_versions_not_pins():
     (result,) = [r for r in returns if isinstance(r, ast.Dict)
                  and any(isinstance(k, ast.Constant) and k.value == "pe_us_version" for k in r.keys)]
     fields = {k.value: v for k, v in zip(result.keys, result.values) if isinstance(k, ast.Constant)}
-    for key in ("pe_us_version", "pe_core_version"):
+    for key, package, other in (("pe_us_version", "MODEL_PACKAGE", "CORE_PACKAGE"),
+                                ("pe_core_version", "CORE_PACKAGE", "MODEL_PACKAGE")):
         names = {n.id for n in ast.walk(fields[key]) if isinstance(n, ast.Name)}
         assert "stack" in names and not names & {"PE_US", "PE_CORE"}, key
+        # Review r3 probe: reporting the model's version as the core's passed.
+        attrs = {n.attr for n in ast.walk(fields[key]) if isinstance(n, ast.Attribute)}
+        assert package in attrs and other not in attrs, key
     assert isinstance(fields["versions_measured_in_container"], ast.Constant)
     assert fields["versions_measured_in_container"].value is True
     assert "validation" in fields
@@ -527,3 +729,76 @@ def test_entrypoints_record_only_measured_results():
     for name in ("_record", "sweep", "main"):
         names = {n.id for n in ast.walk(_function(name)) if isinstance(n, ast.Name)}
         assert not names & {"PE_US", "PE_CORE"}, name
+    # Each recording entrypoint passes the run it asked for, so a result for
+    # another reform or year cannot be recorded under the requested one.
+    for name in ("_record", "sweep"):
+        calls = [c for c in _calls(_function(name)) if _call_name(c) == "_measured"]
+        assert calls and all(len(c.args) == 3 for c in calls), name
+
+
+def _driver(*names, **namespace):
+    """Run the driver's own local functions (and its BUILD_P constant) without
+    Modal: the decorators are dropped, the rest is the file's code."""
+    wanted = [copy.deepcopy(n) for n in DRIVER.body
+              if (isinstance(n, ast.FunctionDef) and n.name in names)
+              or (isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "BUILD_P" for t in n.targets))]
+    for node in wanted:
+        if isinstance(node, ast.FunctionDef):
+            node.decorator_list = []
+    ns = {"json": json, **namespace}
+    exec(compile(ast.Module(body=wanted, type_ignores=[]), "modal_economy.py", "exec"), ns)
+    return ns
+
+
+def _committed_economy():
+    (ground,) = attach.GROUNDING[KEY]
+    return json.loads(ground["economy"].read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("change, refusal", [
+    (lambda r: r.__setitem__("reform", {"gov.x": {"2026-01-01.2100-12-31": 1}}), r"for reform .* not the requested"),
+    (lambda r: r.__setitem__("year", 2027), r"for year 2027, not the requested 2026"),
+    (lambda r: r.__setitem__("dataset", "populace-other-build"), r"for dataset 'populace-other-build'"),
+    (lambda r: r["validation"].__setitem__("problems", ["unknown parameter"]), r"reported problems"),
+    (lambda r: r.__setitem__("versions_measured_in_container", False), r"in-container version measurement"),
+], ids=["other-reform", "other-year", "other-dataset", "validation-problems", "unmeasured"])
+def test_driver_records_only_the_run_it_asked_for(change, refusal):
+    measured = _driver("_measured")["_measured"]
+    econ = _committed_economy()
+    assert measured(copy.deepcopy(econ), REFORM, 2026) == (
+        "1.764.6", "3.26.11", "policyengine-us@1.764.6", True)
+    result = copy.deepcopy(econ)
+    change(result)
+    with pytest.raises(SystemExit, match=refusal):
+        measured(result, REFORM, 2026)
+
+
+def test_sweep_refuses_a_container_result_for_another_reform(monkeypatch, tmp_path):
+    # Review r3 probe: one container returned another reform's 2027 result and the
+    # sweep recorded it under the requested reform.
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(pe, "certified_stack", lambda build=None:
+                        {"policyengine-us": "1.764.6", "policyengine-core": "3.26.11"})
+    econ = _committed_economy()
+
+    def results(reform_for_2027):
+        out = []
+        for year in range(2026, 2036):
+            r = copy.deepcopy(econ)
+            r["year"] = year
+            out.append(r)
+        out[1]["reform"] = reform_for_2027
+        return out
+
+    for reform_2027, refuses in ((REFORM, False), ({"gov.x": {"2026-01-01.2100-12-31": 1}}, True)):
+        responses = results(reform_2027)
+        ns = _driver("_measured", "sweep", _wrapper=lambda: pe, _preflight=lambda *a: None,
+                     _out_dir=lambda: tmp_path, economy=SimpleNamespace(map=lambda *a: iter(responses)),
+                     STRONGER_START=REFORM, print=lambda *a, **k: None)
+        if refuses:
+            with pytest.raises(SystemExit, match="not the requested"):
+                ns["sweep"]()
+        else:
+            ns["sweep"]()
+            assert (tmp_path / "buildP-sweep-2026-2035.json").exists()

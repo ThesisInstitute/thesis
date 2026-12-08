@@ -55,8 +55,12 @@ def populace_dataset_uri(build: str = POPULACE_BUILD) -> str:
     return f"hf://datasets/policyengine/populace-us/populace_us_2024.h5@{build}"
 
 
-# build -> (certified stack or None, why the manifest certifies nothing or None)
+# build -> (certified stack or None, why the manifest certifies nothing or None).
+# Only a manifest that was read is cached: the build's revision is immutable, so
+# its manifest cannot change, but a failed fetch is retried on the next call.
 _CERT_CACHE: dict[str, tuple[Optional[dict], Optional[str]]] = {}
+# build -> why the last fetch failed (not cached as a verdict; see above)
+_FETCH_PROBLEM: dict[str, str] = {}
 
 MODEL_PACKAGE = "policyengine-us"
 CORE_PACKAGE = "policyengine-core"
@@ -105,9 +109,47 @@ def _manifest_pin(manifest: dict, key: str, package: str, *,
     return pin, None
 
 
-def _manifest_stack(manifest: Any) -> tuple[Optional[dict], Optional[str]]:
+def manifest_url(build: str) -> str:
+    """The build's release manifest at the build's OWN revision of the dataset
+    repo — immutable, unlike `main`, where the file can move or vanish (on
+    2026-12-07 build P's manifest was gone from `main` but intact at its tag)."""
+    rev = urllib.parse.quote(build, safe="")
+    return (f"https://huggingface.co/datasets/policyengine/populace-us/raw/{rev}/"
+            f"releases/{rev}/release_manifest.json")
+
+
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _refuse_duplicate_keys(pairs: list) -> dict:
+    """json object_pairs_hook: a manifest that repeats a key is ambiguous (json
+    would silently keep the last value), so it certifies nothing."""
+    out: dict = {}
+    for key, value in pairs:
+        if key in out:
+            raise _DuplicateKey(key)
+        out[key] = value
+    return out
+
+
+def _parse_manifest(raw: bytes) -> tuple[Any, Optional[str]]:
+    try:
+        return json.loads(raw, object_pairs_hook=_refuse_duplicate_keys), None
+    except _DuplicateKey as e:
+        return None, f"manifest repeats the key {e.args[0]!r}"
+    except ValueError as e:  # not JSON (an HTML error page, a truncated body)
+        return None, f"manifest is not JSON ({type(e).__name__})"
+
+
+def _manifest_stack(manifest: Any, build: Optional[str] = None) -> tuple[Optional[dict], Optional[str]]:
     if not isinstance(manifest, dict):
         return None, "manifest is not a JSON object"
+    if build is not None:
+        declared = manifest.get("build")
+        declared_id = declared.get("build_id") if isinstance(declared, dict) else None
+        if declared_id != build:
+            return None, f"manifest declares build {declared_id!r}, not {build!r}"
     model, problem = _manifest_pin(manifest, "compatible_model_packages", MODEL_PACKAGE,
                                    required=True)
     if problem:
@@ -121,30 +163,33 @@ def _manifest_stack(manifest: Any) -> tuple[Optional[dict], Optional[str]]:
 
 def certified_stack(build: str = POPULACE_BUILD) -> Optional[dict]:
     """The package versions a Populace build is CERTIFIED for, read from the
-    build's own release_manifest.json: {"policyengine-us": x, "policyengine-core":
-    y or None}. None when the manifest is unreachable, malformed, or does not pin
-    exactly one policyengine-us version (and, when it constrains core, exactly one
+    build's own release_manifest.json at the build's own revision
+    (`manifest_url`): {"policyengine-us": x, "policyengine-core": y or None}.
+    None when the manifest is unreachable, is not JSON, repeats a key, declares
+    another build (`build.build_id`), or does not pin exactly one
+    policyengine-us version (and, when it constrains core, exactly one
     policyengine-core version). Build P certifies us==1.764.6 + core==3.26.11;
     us==1.784.3 has no released certified build. Returns a copy, so a caller
     cannot change what later certifications compare against."""
     if build not in _CERT_CACHE:
-        url = ("https://huggingface.co/datasets/policyengine/populace-us/raw/main/"
-               f"releases/{build}/release_manifest.json")
         try:
-            with urllib.request.urlopen(urllib.request.Request(url), timeout=60) as r:
-                manifest = json.loads(r.read())
+            with urllib.request.urlopen(urllib.request.Request(manifest_url(build)), timeout=60) as r:
+                raw = r.read()
         except Exception as e:
-            _CERT_CACHE[build] = (None, f"unreachable ({type(e).__name__})")
-        else:
-            _CERT_CACHE[build] = _manifest_stack(manifest)
+            _FETCH_PROBLEM[build] = f"unreachable ({type(e).__name__})"
+            return None
+        _FETCH_PROBLEM.pop(build, None)
+        manifest, problem = _parse_manifest(raw)
+        _CERT_CACHE[build] = (None, problem) if problem else _manifest_stack(manifest, build)
     stack, _ = _CERT_CACHE[build]
     return dict(stack) if stack else None
 
 
 def manifest_problem(build: str) -> Optional[str]:
-    """Why the build's manifest certifies nothing, once certified_stack read it."""
+    """Why the build's manifest certifies nothing, once certified_stack tried it:
+    the manifest's own problem, or why the last fetch failed."""
     entry = _CERT_CACHE.get(build)
-    return entry[1] if entry else None
+    return entry[1] if entry else _FETCH_PROBLEM.get(build)
 
 
 def certified_model_version(build: str = POPULACE_BUILD) -> Optional[str]:
@@ -159,9 +204,10 @@ def certification_note(build: str, running_version: Optional[str], *,
                        running_core_version: Optional[str] = None,
                        validated_against: Optional[str] = None) -> dict:
     """Certify a run's model/data pairing. FAIL-CLOSED: certified only when ALL hold —
-      1. the build's release manifest is reachable and pins exactly one
-         policyengine-us version (and, if it constrains core, exactly one
-         policyengine-core version) with `==`;
+      1. the build's release manifest, read at the build's own revision, is
+         reachable, declares that build, and pins exactly one policyengine-us
+         version (and, if it constrains core, exactly one policyengine-core
+         version) with `==`;
       2. the MEASURED running policyengine-us equals that pin;
       3. the measured running policyengine-core equals the manifest's core pin
          (when the manifest pins one);
@@ -717,6 +763,21 @@ def compute_block(run: EconomyRun, provision_title: str = "") -> dict:
     # computed; the hosted API's model version is NOT knowable from api_version
     # (that is the service version) — pass None so certification REFUSES explicitly.
     measured = run.engine in ("local", "modal")
+    certification = certification_note(
+        run.dataset,
+        run.pe_us_version if measured else None,
+        running_core_version=run.pe_core_version if measured else None,
+        validated_against=run.param_source if run.checked_existence else None,
+    ) if run.dataset else None
+    if certification is not None and run.status != "ok":
+        # A run that did not complete — a reform that failed validation, an
+        # error, a pending job — certifies nothing, whatever its stack.
+        # (`checked_existence` says only that existence was checked, not that
+        # the reform passed.) A completed run's certification is untouched.
+        refusal = (f"CANNOT CERTIFY: the run did not complete (status {run.status!r}) "
+                   "— an incomplete run certifies nothing.")
+        certification = {**certification, "certified": False,
+                         "warning": " ".join(w for w in (certification["warning"], refusal) if w)}
     return {
         "model": "policyengine-us",
         "engine": run.engine,
@@ -734,12 +795,7 @@ def compute_block(run: EconomyRun, provision_title: str = "") -> dict:
         "result_summary": summary,
         "provision_title": provision_title,
         "param_source": run.param_source,
-        "certification": certification_note(
-            run.dataset,
-            run.pe_us_version if measured else None,
-            running_core_version=run.pe_core_version if measured else None,
-            validated_against=run.param_source if run.checked_existence else None,
-        ) if run.dataset else None,
+        "certification": certification,
         "caveat": "Static microsim; differs from CBO/JCT by behavioral+timing effects. One evidence stream with its own error bars.",
     }
 

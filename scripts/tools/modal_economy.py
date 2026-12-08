@@ -223,21 +223,32 @@ def _preflight(pe, reform: dict) -> None:
     print(f"preflight validated [{v.param_source}] (not recorded; the container re-validates)")
 
 
-def _measured(result: dict) -> tuple:
-    """The provenance a remote result must carry before it is recorded."""
+def _measured(result: dict, reform: dict, year: int) -> tuple:
+    """The provenance a remote result must carry before it is recorded: it is
+    the run that was asked for (this reform, this year, build P) and it
+    measured its own stack in the container. A result for another reform or
+    year would otherwise be recorded under the requested one."""
+    asked = {"reform": reform, "year": year, "dataset": BUILD_P}
+    for key, want in asked.items():
+        if json.dumps(result.get(key), sort_keys=True) != json.dumps(want, sort_keys=True):
+            raise SystemExit(f"remote result is for {key} {result.get(key)!r}, not the requested "
+                             f"{want!r} — refusing to record")
     if result.get("versions_measured_in_container") is not True:
         raise SystemExit("remote result lacks in-container version measurement — refusing to record")
     val = result["validation"]
+    if val.get("problems", []) != []:
+        raise SystemExit(f"remote result's reform validation reported problems {val['problems']!r} "
+                         "— refusing to record")
     return result["pe_us_version"], result["pe_core_version"], val["param_source"], val["checked_existence"]
 
 
-def _record(pe, result: dict, provision: str) -> dict:
+def _record(pe, result: dict, provision: str, reform: dict, year: int) -> dict:
     """Register the remote result in the wrapper's audit trail and emit the
     bill.json compute row via pe.compute_block — the artifact goes through the
     wrapper, never around it."""
     from datetime import datetime, timezone
 
-    us, core, param_source, checked = _measured(result)
+    us, core, param_source, checked = _measured(result, reform, year)
 
     imp = {
         "budgetary_impact": result["budget"]["budgetary_impact"],
@@ -266,7 +277,8 @@ def main():
     result = economy.remote(STRONGER_START, 2026)
     print(json.dumps(result, indent=2))
     block = _record(pe, result,
-                    "Sec. 2 — strike refundable CTC earnings threshold ($2,500 -> $1)")
+                    "Sec. 2 — strike refundable CTC earnings threshold ($2,500 -> $1)",
+                    STRONGER_START, 2026)
     print(json.dumps(block, indent=2))
     with open(_out_dir() / "buildP-economy-2026.json", "w") as f:
         json.dump(result, f, indent=2)
@@ -283,8 +295,8 @@ def sweep(start: int = 2026, end: int = 2035):
     years = list(range(start, end + 1))
     rows = []
     provenance = set()
-    for res in economy.map([STRONGER_START] * len(years), years):
-        provenance.add(_measured(res))
+    for year, res in zip(years, economy.map([STRONGER_START] * len(years), years), strict=True):
+        provenance.add(_measured(res, STRONGER_START, year))
         rows.append({
             "year": res["year"],
             "budgetary_impact": res["budget"]["budgetary_impact"],

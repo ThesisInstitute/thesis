@@ -10,9 +10,9 @@ const chipBase =
  * Shows the mechanical number with its full provenance — model version,
  * dataset build, and whether the model↔data pairing is certified. An
  * uncertified row is inadmissible for a published number (POLICYENGINE.md
- * §0.2): it still renders, never silently — provenance, a warning chip, the
- * certification's reason and the reform — but every figure it carries (stats,
- * summary, note) is withheld.
+ * §0.2): it still renders, never silently — provenance, a warning chip, a
+ * fixed reason sentence and the reform — but every figure it carries (stats,
+ * summary, note) is withheld, and no text from its certification is shown.
  */
 function fmtBillions(v: number, decimals = 2): string {
   const sign = v < 0 ? "−" : "+";

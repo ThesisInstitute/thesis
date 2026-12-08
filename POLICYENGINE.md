@@ -69,7 +69,10 @@ install **1.764.6**, not the newest. The tool enforces this, fail-closed:
 `certification_note` certifies a run only when ALL of these hold, and every
 refusal says which failed.
 
-1. The build's release manifest is reachable and its
+1. The build's release manifest, read at the build's own revision of the
+   dataset repo (`pe.manifest_url`; never `main`, where the file can move or
+   vanish), is reachable, is JSON with no repeated key, declares that build
+   (`build.build_id`), and its
    `compatible_model_packages` names `policyengine-us` exactly once, alone,
    pinned with `==` (no range, wildcard, `===` or joined specifier). Its
    `compatible_core_packages`, when present and non-empty, must likewise name
@@ -95,7 +98,9 @@ pe.certification_note(build, running_version,
 #     policyengine-us==1.764.6, running 1.784.3. Install the certified version. ..."}
 ```
 
-`compute_block` carries this `certification` block on every run. A run whose
+`compute_block` carries this `certification` block on every run. A run that
+did not complete (status `error` or `pending`, such as a reform that failed
+validation) certifies nothing, whatever its stack. A run whose
 `certification.certified` is false is **inadmissible** for a published number.
 
 **On published pages.** The bill page passes every compute row through one gate,
@@ -103,36 +108,63 @@ pe.certification_note(build, running_version,
 mirror is `publishable_compute_row` in `scripts/tools/attach_compute.py`, and both
 are pinned to `tests/fixtures/compute_publishability_cases.json`). A row that is
 not certified, or whose certification disagrees with the row's own versions,
-validation or build, still lists: model, build, engine, an "uncertified pairing"
-chip, the certification's reason, and the reform. It shows **no figure** from
-the run — no stats, no summary, no note. Its reason line shows the
-certification's warning only when that is a string without a dollar sign
-(`certification_note` writes none); otherwise it shows a generic reason. The
-other provenance strings (model, build, engine, version) display as recorded:
-the card does not police their content. What keeps them honest is the record —
-every committed row must equal a reviewed registry row. There is no
-"claimed-tier" display for a model number. Both gates require every
-provenance field they compare to be a JSON string, since numbers and booleans
-compare and format differently in Python and JavaScript; a shared grid of
-non-string values pins that. Nor is certification ever typed by hand:
-`attach_compute.py` checks **every** submitted row. A row that claims
-`certified: true` must be grounded: `GROUNDING` names its run's economy,
-compute-row and (for a ten-year figure) sweep artifacts, matched to the row by
-model, reform, year and dataset. The artifacts must be one run, not a pairing:
-the economy artifact has the row's year, reform, dataset, measured stack and
-in-container validation, and its figures equal the compute-row's; the sweep
-prices the same reform on the same data and stack, carries the same
-certification, covers ten consecutive years that include the row's year,
-re-sums to its total, and its entry for the row's year equals the economy
-figure. The row's certification must equal the block `compute_block` emitted,
-its versions and `param_source` the measured values, and every structured
-figure the card shows (single-year and ten-year impact, the ten-year window
-label, child poverty, people gaining) the artifacts' within transcription
-rounding. An ungrounded certified row is refused; an ungrounded uncertified
-row may attach, unverified, and its page withholds every figure. The tests
-require every committed row to be a registered, verified one. The prose
-fields, `result_summary` and `note`, are not machine-checked against the
-artifacts.
+validation or build, still lists: model, model version, build, engine, an
+"uncertified pairing" chip, a reason, and the reform. It shows **no figure**
+from the run: no stats, no summary, no note. The reason is one of a fixed set
+of sentences, chosen by comparing the record's fields; no text from the record
+(its warning included) is shown there, since any string could be hand-filled
+with a figure. The four provenance strings the card lists (model, model
+version, build, engine) display as recorded, and a test pins that exactly
+those four reach a withheld card; the card does not police their content. What
+keeps them honest is the record: every committed row must equal a reviewed
+registry row. There is no "claimed-tier" display for a model number. Both
+gates require every provenance field they compare to be a JSON string, since
+numbers and booleans compare and format differently in Python and JavaScript;
+a shared grid of non-string values pins that.
+
+**In the record.** Certification is never typed by hand: `attach_compute.py`
+checks every submitted row. A row that claims `certified: true` must be
+grounded: `GROUNDING` names its run's economy, compute-row and (for a ten-year
+figure or window) sweep artifacts, matched to the row by model, reform, year
+and dataset. An ungrounded certified row is refused; an ungrounded uncertified
+row may attach, unverified, and its page withholds every figure. A grounded
+row is verified against those artifacts as one run (`_verify_row`):
+
+- Identity fields compare type-strictly (a boolean is never a number). The
+  row's model, data, versions, `param_source`, engine, reform, year, region,
+  status and certification must equal the compute-row artifact's, and any
+  other field the row carries must be a checked figure, a checked window, or
+  one of the prose fields `result_summary`, `note` and `source`. Any other
+  field is refused.
+- The economy and sweep artifacts carry the row's data, reform, engine and
+  measured stack, validated in the container against the model that ran, with
+  no validation problems. The economy artifact is for the row's year, and its
+  arithmetic holds: budgetary impact is tax revenue less benefit spending, and
+  child-poverty change and percentage follow from the baseline and reform
+  rates. Its figures equal the compute-row artifact's to float noise.
+- The sweep carries the row's certification and covers ten consecutive years
+  that include the row's year. Each year's entry has exactly the recorded
+  fields and the same budget arithmetic. The years re-sum to the total. Its
+  entry for the row's year equals the economy artifact field by field.
+- Every figure is a finite number (never `inf`, `NaN` or a boolean), and each
+  figure the card shows (single-year and ten-year impact, child poverty,
+  people gaining) matches its artifact within transcription rounding: money
+  1e-4 relative, shares 5e-5 absolute. The ten-year window label must be the
+  sweep's first and last years.
+
+What this guards against is drift (a hand edit, a stale transcription) and
+mis-pairing (artifacts of different runs, reforms, data, stacks, validations,
+certifications or years). It cannot detect all three artifacts edited
+consistently, since they are the run's only record. A test changes every field
+of the row and of each artifact, one at a time, and requires a refusal except
+for a declared list of fields that the page never shows and that no other
+artifact records: the economy's deciles, inequality, other intra-decile shares,
+all-person and deep child poverty, and household totals; the sweep's state-tax
+and child-poverty figures for years other than the row's; the compute-row
+artifact's policy ids, caveat, provision title and summary; and the row's
+prose. The Modal driver also refuses to record a container result for another
+reform, year or build, or one whose validation reported problems. The tests
+require every committed row to be a registered, verified one.
 
 ## 0.3 Where the national microsim runs — Modal, not a laptop
 

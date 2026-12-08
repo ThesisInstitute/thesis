@@ -153,6 +153,7 @@ BUILD_P_MANIFEST = {  # verbatim package lists of build P's release_manifest.jso
     "compatible_model_packages": [{"name": "policyengine-us", "specifier": "==1.764.6"}],
     "compatible_core_packages": [{"name": "policyengine-core", "specifier": "==3.26.11"}],
 }
+PROBE_ID = {"build": {"build_id": "probe"}}  # the manifest declares the build it certifies
 
 
 def _serve_manifest(monkeypatch, manifest):
@@ -171,6 +172,7 @@ def _serve_manifest(monkeypatch, manifest):
             return manifest if isinstance(manifest, bytes) else _json.dumps(manifest).encode()
 
     monkeypatch.setattr(pe, "_CERT_CACHE", {})
+    monkeypatch.setattr(pe, "_FETCH_PROBLEM", {})
     monkeypatch.setattr(pe.urllib.request, "urlopen", lambda *a, **k: _Response())
 
 
@@ -180,7 +182,7 @@ def _note(build="probe", us="1.764.6", core="3.26.11"):
 
 
 def test_build_p_manifest_certifies_its_exact_stack(monkeypatch):
-    _serve_manifest(monkeypatch, BUILD_P_MANIFEST)
+    _serve_manifest(monkeypatch, BUILD_P_MANIFEST | PROBE_ID)
     assert pe.certified_stack("probe") == BUILD_P_STACK
     assert _note()["certified"] is True
     assert _note(core="3.23.6")["certified"] is False
@@ -188,7 +190,8 @@ def test_build_p_manifest_certifies_its_exact_stack(monkeypatch):
 
 def _with(model=None, core=None, drop_core=False):
     manifest = {"compatible_model_packages": model or BUILD_P_MANIFEST["compatible_model_packages"],
-                "compatible_core_packages": core or BUILD_P_MANIFEST["compatible_core_packages"]}
+                "compatible_core_packages": core or BUILD_P_MANIFEST["compatible_core_packages"],
+                **PROBE_ID}
     if drop_core:
         manifest.pop("compatible_core_packages")
     return manifest
@@ -219,11 +222,22 @@ REFUSED_MANIFESTS = {
     "model range": _with(model=[{"name": "policyengine-us", "specifier": ">=1.764.6"}]),
     "model entry without name": _with(model=[{"specifier": "==1.764.6"}]),
     "model entry is a string": _with(model=["policyengine-us==1.764.6"]),
-    "no model list": {"compatible_core_packages": BUILD_P_MANIFEST["compatible_core_packages"]},
+    "no model list": {"compatible_core_packages": BUILD_P_MANIFEST["compatible_core_packages"], **PROBE_ID},
     "empty model list": _with(model=[]) | {"compatible_model_packages": []},
     "manifest is a list": [BUILD_P_MANIFEST],
     "manifest is not JSON": b"<html>rate limited</html>",
     "manifest unreachable": OSError("offline"),
+    # Hunt r3, finding 6: the manifest must be the requested build's, and unambiguous.
+    "manifest declares another build": BUILD_P_MANIFEST | {"build": {"build_id": "other-build"}},
+    "manifest declares no build": dict(BUILD_P_MANIFEST),
+    "build is not an object": BUILD_P_MANIFEST | {"build": "probe"},
+    "manifest repeats a key": (
+        b'{"build": {"build_id": "probe"},'
+        b' "compatible_model_packages": [{"name": "policyengine-us", "specifier": "==1.784.3"}],'
+        b' "compatible_model_packages": [{"name": "policyengine-us", "specifier": "==1.764.6"}]}'),
+    "manifest repeats a nested key": (
+        b'{"build": {"build_id": "other", "build_id": "probe"},'
+        b' "compatible_model_packages": [{"name": "policyengine-us", "specifier": "==1.764.6"}]}'),
 }
 
 
@@ -252,11 +266,76 @@ def test_manifest_names_normalize(monkeypatch):
 
 def test_certified_stack_returns_a_copy(monkeypatch):
     # Sol review r1, finding 4: mutating the returned stack poisoned the cache.
-    _serve_manifest(monkeypatch, BUILD_P_MANIFEST)
+    _serve_manifest(monkeypatch, BUILD_P_MANIFEST | PROBE_ID)
     stack = pe.certified_stack("probe")
     stack.update({"policyengine-us": "1.784.3", "policyengine-core": "3.23.6"})
     assert pe.certified_stack("probe") == BUILD_P_STACK
     assert _note(us="1.784.3", core="3.23.6")["certified"] is False
+
+
+def test_manifest_refusals_name_their_reason(monkeypatch):
+    for manifest, reason in (
+            (REFUSED_MANIFESTS["manifest declares another build"],
+             "manifest declares build 'other-build', not 'probe'"),
+            (REFUSED_MANIFESTS["manifest declares no build"], "manifest declares build None"),
+            (REFUSED_MANIFESTS["manifest repeats a key"],
+             "manifest repeats the key 'compatible_model_packages'"),
+            (REFUSED_MANIFESTS["manifest unreachable"], "unreachable (OSError)"),
+            (REFUSED_MANIFESTS["manifest is not JSON"], "manifest is not JSON")):
+        _serve_manifest(monkeypatch, manifest)
+        assert reason in _note()["warning"]
+
+
+def test_manifest_is_read_at_the_builds_own_revision(monkeypatch):
+    # Hunt r3, finding 3: `main` is mutable (build P's manifest was gone from it on
+    # 2026-12-07); the build's own revision is not.
+    build = pe.POPULACE_BUILD
+    url = pe.manifest_url(build)
+    assert url == ("https://huggingface.co/datasets/policyengine/populace-us/raw/"
+                   f"{build}/releases/{build}/release_manifest.json")
+    assert "/raw/main/" not in url
+    requested = []
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            import json as _json
+            return _json.dumps(BUILD_P_MANIFEST | {"build": {"build_id": build}}).encode()
+
+    monkeypatch.setattr(pe, "_CERT_CACHE", {})
+    monkeypatch.setattr(pe, "_FETCH_PROBLEM", {})
+    monkeypatch.setattr(pe.urllib.request, "urlopen",
+                        lambda req, **k: requested.append(req.full_url) or _Response())
+    assert pe.certified_stack(build) == BUILD_P_STACK
+    assert requested == [url]
+
+
+def test_a_failed_fetch_is_retried_not_cached(monkeypatch):
+    # Hunt r3, finding 3: a transient outage must not pin a refusal for the process.
+    _serve_manifest(monkeypatch, OSError("offline"))
+    assert _note()["certified"] is False
+    assert "unreachable (OSError)" in _note()["warning"]
+    served = [BUILD_P_MANIFEST | PROBE_ID]
+    import json as _json
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return _json.dumps(served[0]).encode()
+
+    monkeypatch.setattr(pe.urllib.request, "urlopen", lambda *a, **k: _Response())
+    assert _note()["certified"] is True
+    assert pe.manifest_problem("probe") is None
 
 
 def test_runtime_stack_measures_package_metadata(monkeypatch):
@@ -359,6 +438,35 @@ def test_compute_block_refuses_unchecked_existence(monkeypatch):
                         checked_existence=False)
     cert = pe.compute_block(run)["certification"]
     assert cert["certified"] is False and cert["validated_against"] is None
+
+
+@pytest.mark.parametrize("status", ["error", "pending"])
+def test_compute_block_never_certifies_an_incomplete_run(monkeypatch, status):
+    # Hunt r3, finding 4: `checked_existence` says existence was checked, not that
+    # the reform passed, so an errored run on a perfect stack certified.
+    monkeypatch.setattr(pe, "certified_stack", lambda build=None: BUILD_P_STACK)
+    run = pe.EconomyRun(status, 2026, "us", "us", GOOD_REFORM, None, 2,
+                        message="reform failed validation", engine="modal",
+                        dataset="some-build", pe_us_version="1.764.6",
+                        pe_core_version="3.26.11", param_source="policyengine-us@1.764.6",
+                        checked_existence=True)
+    cert = pe.compute_block(run)["certification"]
+    assert cert["certified"] is False
+    assert f"the run did not complete (status {status!r})" in cert["warning"]
+
+
+def test_failed_local_validation_certifies_nothing(monkeypatch, tmp_path):
+    # The hunt's probe: the real local runner with a reform naming an unknown parameter.
+    monkeypatch.setattr(pe, "certified_stack", lambda build=None: BUILD_P_STACK)
+    monkeypatch.setattr(pe, "runtime_stack", lambda: dict(BUILD_P_STACK))
+    monkeypatch.setattr(pe, "validate_reform", lambda reform, country="us": pe.ValidationResult(
+        False, ["unknown parameter: 'gov.unknown'"], "policyengine-us@1.764.6", True))
+    run = pe.economy_local({"gov.unknown": {"2026-01-01.2100-12-31": 0}}, 2026,
+                           build="some-build", log_dir=tmp_path)
+    assert run.status == "error"
+    block = pe.compute_block(run)
+    assert block["certification"]["certified"] is False
+    assert block["budgetary_impact"] is None
 
 
 def test_compute_block_api_engine_refuses_certification(monkeypatch):
