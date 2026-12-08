@@ -378,6 +378,16 @@ def test_the_builder_refuses_a_history_whose_change_overflows_a_float():
         build(history=as_history([1.0, -1e308, 1e308, 1.0]), backtest=False)
 
 
+def test_the_builder_refuses_a_history_whose_standardized_prints_overflow():
+    # The changes and the scale are finite, but the first print's distance from
+    # the last overflows a float.
+    history = [-9e307, -4e307, 2e307, 9e307]
+    loc, scale = standardization(history, 0.0)
+    assert math.isfinite(scale) and history[0] - loc == -math.inf
+    with pytest.raises(ValueError, match="standardized prints overflow a float"):
+        build(history=as_history(history), backtest=False)
+
+
 def test_power_of_two_scaling_is_exact_only_in_the_normal_range():
     history = [0.0, 0.0, 1.0]
     assert standardization([2.0 * value for value in history], 0.0)[1] == (

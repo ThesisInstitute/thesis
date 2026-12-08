@@ -613,9 +613,15 @@ def sample_next(
     than ``y_next`` and the sampler's own columns. stanli reports NaN for a
     constant column, such as a transformed parameter fixed by the data, so
     those columns drop out; a non-finite R-hat on a varying parameter counts
-    as a failure.
+    as a failure. A history whose standardized prints overflow a float, as
+    when a print's distance from the last one does, raises ``ValueError``
+    before any fit.
     """
 
+    values = [point.value for point in history]
+    y_std = [(value - loc) / scale for value in values]
+    if not all(math.isfinite(value) for value in y_std):
+        raise ValueError("the history's standardized prints overflow a float")
     try:
         import stanli
     except ModuleNotFoundError as exc:
@@ -624,11 +630,10 @@ def sample_next(
             "or request a non-stanli model"
         ) from exc
 
-    values = [point.value for point in history]
     data = {
         "N": len(values),
         "y": values,
-        "y_std": [(value - loc) / scale for value in values],
+        "y_std": y_std,
         "y_loc": loc,
         "y_scale": scale,
         "y_grid": grid,
