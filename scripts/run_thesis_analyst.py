@@ -2011,8 +2011,9 @@ def enforce_ticket_codex_stream_binding(
 # rebuilt (the path to it changed, an artifact cannot be restored, a write
 # fails, or the stage's tree cannot be moved aside or removed), the runner
 # writes nothing more and exits without a manifest (UnsafeRunDirError), and
-# what the stage left stays on disk. The violations name each path and quote
-# no file's contents; of the stage's files, a rebuild keeps only a plain last
+# what the stage left stays on disk (in part, if removing it stopped
+# partway). The violations name the paths the guard saw change and quote no
+# file's contents; of the stage's files, a rebuild keeps only a plain last
 # message. Without the rebuild a failed run's own directory failed custody
 # and the publisher's file inventory, and one such run refused the whole
 # batch. The rebuild touches nothing outside the run dir's path and the names
@@ -2593,8 +2594,8 @@ def restore_run_dir(
     UnsafeRunDirError when it cannot rebuild: the caller must then write
     nothing more into the run dir. Once the rebuild has started, the error
     names what is left; a refusal before it (the path changed, an artifact
-    cannot be restored) moves and names nothing, so whatever the stage left
-    stays where it left it.
+    cannot be restored) moves nothing and names nothing the stage left, so
+    whatever the stage left stays where it left it.
     """
     parent_fd = pre["parentFd"]
     name = pre["runName"]

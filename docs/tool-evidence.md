@@ -58,9 +58,10 @@ Each instrumented stage contributes two artifacts:
   Its per-call checks distinguish captured response integrity, replayed
   extraction/calculation, and failed tools.
 
-The recorder uses a temporary directory outside the checkout, in `TMPDIR`. A
-workspace-write stage can write `TMPDIR`, so it can rewrite that directory
-while it runs; closing that gap is an open follow-up. Once the
+The recorder uses a temporary directory from Python's `tempfile`, normally
+under `TMPDIR`; nothing keeps it outside the checkout if `TMPDIR` points
+there. A workspace-write stage can write `TMPDIR`, so it can rewrite that
+directory while it runs; closing that gap is an open follow-up. Once the
 agent stage ends, the runner reads and verifies the evidence, archives both
 files, and includes them in the normal manifest, complete custody inventory,
 and activity log. `command.json` explicitly names both artifacts. Corrupt or

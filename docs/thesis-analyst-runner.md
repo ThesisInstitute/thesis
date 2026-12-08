@@ -168,32 +168,39 @@ replaced it. What is left depends on where the rebuild stopped:
   directory's path holds nothing. The error names the stage's tree beside it,
   if the stage left one, and a partial rebuild the runner could not remove.
 - Only the stage's tree could not be removed: the error says the run
-  directory was rebuilt.
+  directory was rebuilt, and names the stage's tree beside it. If removal
+  stopped partway, that holds what is left of the tree, with deeper
+  directories moved up under `.flat-*` names.
 - The runner was killed by a signal or interrupted while rebuilding: nothing
-  is named (an interrupted runner still removes a rebuild not yet in place),
-  and the path holds the stage's tree, nothing, or the whole rebuild,
-  depending on when. Look for `.<run>.stage-*` and `.<run>.build-*` beside
-  the run directory.
+  is named (an interrupted runner still tries to remove a rebuild not yet in
+  place), and the path holds the stage's tree, nothing, or the whole rebuild,
+  depending on when. Look for `.<run>.stage-*` and `.<run>.build-*` beside the
+  run directory.
 
 Removing the stage's tree also removes anything the stage moved into the run
-directory from elsewhere in the checkout. The violations name each path and
-quote no file's contents. Of the files in the stage's tree, the rebuild keeps
-only a plain last message; a failed rebuild leaves the whole tree on disk, as
+directory from elsewhere in the checkout. The violations name the paths the
+guard saw change and quote no file's contents. Of the files in the stage's
+tree, the rebuild keeps only a plain last message. A failed rebuild leaves the
+stage's tree on disk, or what is left of it if its removal stopped partway, as
 above.
 
 The guard has limits. The runner stops the Codex process, not processes the
 stage left running, so such a process can change the run directory after the
 guard's post-stage check; it can also put a FIFO where the runner next opens a
-file, and the run then never ends. The walk fails closed where it cannot
-follow the kernel: a parent path longer than the system allows once links are
-expanded, or (untested) a `..` straight after a macOS firmlink, makes the run
-end unsafe before the stage starts. While the stage runs, the runner reads
-the last-message file only if it is a regular file no larger than the run
+file, and the run then never ends. Such a process can also change what is at
+the run directory's path, or the names beside it, while the rebuild runs, and
+the rebuild's error can then name something that is not there or miss
+something that is. The walk fails closed where it cannot follow the kernel: a
+parent path longer than the system allows once links are expanded, or
+(untested) a `..` straight after a macOS firmlink, makes the run end unsafe
+before the stage starts. While the stage runs, the runner reads the
+last-message file only if it is a regular file no larger than the run
 directory read limit (256 MiB), and stops reading there.
 
 Apart from the run directory, the names the rebuild uses beside it, and what
 the stage moved into the run directory, the rest of the checkout is the
-operator's, and the guard and the rebuild never touch it. Custody inventory
+operator's, and the guard and the rebuild change nothing else in it apart from
+git's own index, which the guard's `git status` may refresh. Custody inventory
 v2 independently rejects unreferenced files at promotion. Ladder modes keep
 their sealed contracts and do not gain the prompt note; the flag is for
 fast/full lanes only.
@@ -265,8 +272,8 @@ run that stopped at its draft or review has that stage's `draft_` or
 `validation` and `cellsPath` are null. A harness failure after parsing
 (`normalize`, `seal`, `validate`) keeps the artifacts its stage had written.
 
-A run ends with no record only when the runner cannot, or must not, write one
-into its run directory:
+Apart from a runner that is killed or interrupted, a run ends with no record
+only when the runner cannot, or must not, write one into its run directory:
 
 - The guard cannot rebuild the run directory: the path to it changed during
   the stage, a pre-stage artifact cannot be restored, the stage's tree cannot
@@ -360,24 +367,29 @@ Codex path and the `--command` path:
    CI `codex login --with-api-key`), not env vars. A `--command` agent that
    genuinely needs another variable requires a deliberate, reviewed
    extension of the allowlist.
-2. **Stream redaction before sealing.** Every captured agent stream —
-   codex stdout/stderr JSONL, events, last message, `--command`
-   stdout/stderr, recorded argv, and saved `--response-file` content — is
-   redacted before any artifact is written. Redaction covers
-   `NAME=value` lines and `"name": "value"` JSON fields with
-   credential-shaped names (`KEY`/`TOKEN`/`SECRET`/`PASSWORD`), plus
-   well-known token formats (`sk-ant-`, `sk-proj-`, `sk-or-`, legacy `sk-`,
-   `ghp_`, `github_pat_`, `xoxb-`/`xoxp-`, `AIza`, `eyJhbGciOi` JWTs, and
-   `AKIA`), replacing matches with `[REDACTED]`. JSON documents and JSONL
-   event lines are redacted value-wise so they stay parseable, and clean
-   content passes through byte-identical. A Codex event line that decodes but
-   that value-wise redaction cannot handle fails the stage; a Codex line that
-   is not JSON gets plain-text redaction and must stay not JSON. A Codex last
-   message, a `--command` line or a response document that does not decode, or
-   whose value-wise redaction gives out, gets plain-text redaction. Plain-text
-   redaction does not see a secret inside an escaped JSON string. Because
-   redaction happens before sealing, custody roots commit to the already-clean
-   bytes — a post-hoc scrub that breaks attestation is never needed again.
+2. **Stream redaction before sealing.** Every captured agent stream — codex
+   stdout/stderr JSONL, events, last message, `--command` stdout/stderr,
+   recorded argv, and saved `--response-file` content — is redacted before any
+   artifact is written. Redaction covers `NAME=value` lines and `"name":
+   "value"` JSON fields with credential-shaped names
+   (`KEY`/`TOKEN`/`SECRET`/`PASSWORD`), plus well-known token formats
+   (`sk-ant-`, `sk-proj-`, `sk-or-`, legacy `sk-`, `ghp_`, `github_pat_`,
+   `xoxb-`/`xoxp-`, `AIza`, `eyJhbGciOi` JWTs, and `AKIA`), replacing matches
+   with `[REDACTED]`. JSON documents and JSONL event lines are redacted
+   value-wise so they stay parseable, and clean content passes through
+   byte-identical. A Codex event line that decodes but that value-wise
+   redaction cannot handle fails the stage; a Codex line that is not JSON gets
+   plain-text redaction and must stay not JSON. A Codex last message or a
+   response document that does not decode as a whole, or whose value-wise
+   redaction gives out, is redacted line by line, as `--command` output is:
+   value-wise where a line decodes, and with plain-text redaction where it
+   does not or where value-wise redaction of that line gives out. Plain-text
+   redaction misses a credential-named field whose quotes are escaped inside a
+   JSON string, and a field name or token written with a `\u` escape;
+   value-wise redaction misses a secret under a duplicate key that a later key
+   of the same name shadows. Because redaction happens before sealing, custody
+   roots commit to the redacted bytes, and what redaction catches never needs
+   a post-hoc scrub that breaks attestation.
 
 `tests/test_thesis_analyst_env_hygiene.py` replays the incident end to end
 with planted secrets and asserts both layers, including that redacted runs
