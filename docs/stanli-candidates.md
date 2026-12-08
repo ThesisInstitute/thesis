@@ -261,12 +261,12 @@ real time:
   print. The script computes the statistic with `statistics.stdev`, which on
   Python 3.11 and later rounds the exact SD of the float changes once, while
   the site uses float arithmetic, so the two can differ by the site's rounding
-  error. That error grows when the changes' mean is large next to their
+  error. That error can grow when the changes' mean is large next to their
   spread (for `[-1000000, 0, 1000000.000008]` the two differ in the 10th
   significant digit) and when some of the site's squares underflow. The site
   gives no scale when its squares or their sum overflow or all underflow to 0,
-  as for `[0, 2e154, 0, 2e154]` and `[0, 1e-170, 0, 1e-170]`, where `step_sd`
-  gives one. When a window of 3 or more prints has a change or statistic that
+  as for `[0, 2e154, 0, 2e154]` and `[0, 1e-170, 0, 1e-170]`, where, on Python
+  3.11 and later, `step_sd` gives one. When a window of 3 or more prints has a change or statistic that
   overflows a float, `step_sd` raises, while the site gives no scale.
 - Each target's sampler seeds derive from its series and period.
 - The script bootstraps the 95% intervals by resampling whole series.

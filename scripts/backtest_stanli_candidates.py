@@ -707,14 +707,14 @@ def step_sd(history: Sequence[float]) -> float | None:
     This is the statistic the site's ledgerStepDispersion computes, applied to
     the training window, but with ``statistics.stdev``, which on Python 3.11
     and later rounds the exact SD of the float changes once. The site's float
-    arithmetic adds rounding error, which grows when the changes' mean is
-    large next to their spread and when some of its squares underflow, and it
-    gives no scale when its squares or their sum overflow or all underflow to
-    0, where this function can give one.
+    arithmetic can add rounding error, which can grow when the changes' mean
+    is large next to their spread and when some of its squares underflow, and
+    it gives no scale when its squares or their sum overflow or all underflow
+    to 0, where this function can give one.
     Like targetNormalizationScale, it gives no scale for fewer than 3 prints.
-    With 3 or more, it raises when a change or the statistic overflows a
-    float, and otherwise gives no scale for one at or below the relative
-    floor.
+    With 3 or more, it raises when a change or the statistic overflows a float
+    (on Python 3.10, when the variance does), and otherwise gives no scale for
+    one at or below the relative floor.
     """
 
     if len(history) < 3:

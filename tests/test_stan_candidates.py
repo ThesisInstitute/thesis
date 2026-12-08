@@ -282,7 +282,7 @@ def test_the_mad_check_compares_the_scaled_terms():
     assert scale == math.sqrt(math.pi / 2) * 7.000000000000001e-06
 
 
-def test_float_error_counts_once_the_threshold_rounds_to_zero():
+def test_float_error_can_count_at_a_zero_threshold():
     # Exact decimal prints of a half, one and a half and two and a half times
     # the smallest positive float take equal decimal steps, but they parse to
     # 0, 1e-323 and 1e-323. Below about 2.5e-312 the threshold rounds to 0, at
