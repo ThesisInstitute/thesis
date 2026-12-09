@@ -1,11 +1,11 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-08",
+  "asOf": "2026-12-09",
   "run": {
     "logAvailable": true,
     "completed": false,
     "loopCompleted": true,
-    "error": "ledger_release_chain.ReleaseChainError  RFC 3161 receipt is not granted for /tmp/thesis-ledger-proposal-sinrsg0t/releases/manifests/0036-a0891d31c16031af.freetsa.tsr   'Status  Rejected.'"
+    "error": "LedgerProposalError  freetsa timestamp request failed  HTTP Error 500  Internal Server Error"
   },
   "targets": {
     "ons.labour.claimant_count.2026_06.first_print": {
@@ -869,6 +869,6 @@
       "registration": "series fns.snap.total_persons"
     }
   },
-  "generatedAtUtc": "2026-12-08T03:15:35Z",
-  "workflowRun": "47976694873"
+  "generatedAtUtc": "2026-12-09T00:24:58Z",
+  "workflowRun": "48194899799"
 }
