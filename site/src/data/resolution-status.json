@@ -1,6 +1,6 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-09",
+  "asOf": "2026-12-10",
   "run": {
     "logAvailable": true,
     "completed": false,
@@ -145,50 +145,50 @@
     "bls.cps.employed_people_by_occupation.production.july_2026.first_print": {
       "forecastSlug": "cps-production-employment-july-2026",
       "resolutionDate": "2026-08-06",
-      "state": "refused",
-      "code": "FIRST_PRINT_WINDOW_MISSED",
-      "reason": "The resolver refused this target at its first-print check.",
-      "detail": "the Archive's index lists 0 capture(s) dated inside the registered window  'end'  '2026-08-06', 'start'  '2026-07-29' , 0 of them HTTP 200 for this exact URL  all 0 HTTP 200 capture(s) were read or accounted for by a verified digest, and no"
+      "state": "fetch_failed",
+      "code": "SOURCE_UNREACHABLE",
+      "reason": "The resolver's last attempt to fetch data it needs for this target (its source, a check against the source, or an archive record of it) did not return usable data.",
+      "detail": "HTTPError  HTTP Error 503  Service Unavailable"
     },
     "bls.cps.employed_people_by_occupation.transportation_material_moving.july_2026.first_print": {
       "forecastSlug": "cps-transport-material-moving-employment-july-2026",
       "resolutionDate": "2026-08-06",
-      "state": "refused",
-      "code": "FIRST_PRINT_WINDOW_MISSED",
-      "reason": "The resolver refused this target at its first-print check.",
-      "detail": "the Archive's index lists 0 capture(s) dated inside the registered window  'end'  '2026-08-06', 'start'  '2026-07-29' , 0 of them HTTP 200 for this exact URL  all 0 HTTP 200 capture(s) were read or accounted for by a verified digest, and no"
+      "state": "fetch_failed",
+      "code": "SOURCE_UNREACHABLE",
+      "reason": "The resolver's last attempt to fetch data it needs for this target (its source, a check against the source, or an archive record of it) did not return usable data.",
+      "detail": "HTTPError  HTTP Error 503  Service Unavailable"
     },
     "bls.cps.employed_people_by_occupation.business_financial_operations.july_2026.first_print": {
       "forecastSlug": "cps-business-financial-employment-july-2026",
       "resolutionDate": "2026-08-07",
-      "state": "refused",
-      "code": "FIRST_PRINT_WINDOW_MISSED",
-      "reason": "The resolver refused this target at its first-print check.",
-      "detail": "the Archive's index lists 0 capture(s) dated inside the registered window  'end'  '2026-08-06', 'start'  '2026-07-29' , 0 of them HTTP 200 for this exact URL  all 0 HTTP 200 capture(s) were read or accounted for by a verified digest, and no"
+      "state": "fetch_failed",
+      "code": "SOURCE_UNREACHABLE",
+      "reason": "The resolver's last attempt to fetch data it needs for this target (its source, a check against the source, or an archive record of it) did not return usable data.",
+      "detail": "HTTPError  HTTP Error 503  Service Unavailable"
     },
     "bls.cps.employed_people_by_occupation.computer_mathematical.july_2026.first_print": {
       "forecastSlug": "cps-computer-math-employment-july-2026",
       "resolutionDate": "2026-08-07",
-      "state": "refused",
-      "code": "FIRST_PRINT_WINDOW_MISSED",
-      "reason": "The resolver refused this target at its first-print check.",
-      "detail": "the Archive's index lists 0 capture(s) dated inside the registered window  'end'  '2026-08-06', 'start'  '2026-07-29' , 0 of them HTTP 200 for this exact URL  all 0 HTTP 200 capture(s) were read or accounted for by a verified digest, and no"
+      "state": "fetch_failed",
+      "code": "SOURCE_UNREACHABLE",
+      "reason": "The resolver's last attempt to fetch data it needs for this target (its source, a check against the source, or an archive record of it) did not return usable data.",
+      "detail": "HTTPError  HTTP Error 503  Service Unavailable"
     },
     "bls.cps.employed_people_by_occupation.healthcare_support.july_2026.first_print": {
       "forecastSlug": "cps-healthcare-support-employment-july-2026",
       "resolutionDate": "2026-08-07",
-      "state": "refused",
-      "code": "FIRST_PRINT_WINDOW_MISSED",
-      "reason": "The resolver refused this target at its first-print check.",
-      "detail": "the Archive's index lists 0 capture(s) dated inside the registered window  'end'  '2026-08-06', 'start'  '2026-07-29' , 0 of them HTTP 200 for this exact URL  all 0 HTTP 200 capture(s) were read or accounted for by a verified digest, and no"
+      "state": "fetch_failed",
+      "code": "SOURCE_UNREACHABLE",
+      "reason": "The resolver's last attempt to fetch data it needs for this target (its source, a check against the source, or an archive record of it) did not return usable data.",
+      "detail": "HTTPError  HTTP Error 503  Service Unavailable"
     },
     "bls.cps.employed_people_by_occupation.office_administrative_support.july_2026.first_print": {
       "forecastSlug": "cps-office-admin-employment-july-2026",
       "resolutionDate": "2026-08-07",
-      "state": "refused",
-      "code": "FIRST_PRINT_WINDOW_MISSED",
-      "reason": "The resolver refused this target at its first-print check.",
-      "detail": "the Archive's index lists 0 capture(s) dated inside the registered window  'end'  '2026-08-06', 'start'  '2026-07-29' , 0 of them HTTP 200 for this exact URL  all 0 HTTP 200 capture(s) were read or accounted for by a verified digest, and no"
+      "state": "fetch_failed",
+      "code": "SOURCE_UNREACHABLE",
+      "reason": "The resolver's last attempt to fetch data it needs for this target (its source, a check against the source, or an archive record of it) did not return usable data.",
+      "detail": "HTTPError  HTTP Error 503  Service Unavailable"
     },
     "bls.real_earnings.avg_hourly_mom.2026-07.first_print": {
       "forecastSlug": "us-real-avg-hourly-earnings-mom-july-2026",
@@ -869,6 +869,6 @@
       "registration": "series fns.snap.total_persons"
     }
   },
-  "generatedAtUtc": "2026-12-09T00:24:58Z",
-  "workflowRun": "48194899799"
+  "generatedAtUtc": "2026-12-10T04:41:28Z",
+  "workflowRun": "48473155387"
 }
