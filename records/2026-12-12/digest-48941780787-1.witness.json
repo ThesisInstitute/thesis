@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "thesis_rfc3161_witness_v2",
+  "status": "available",
+  "digestSha256": "d7cfd03fe11d7c143249d4fef68d895418158d0651cbe06202be56a9db0334a9",
+  "trustBundleId": "tsa-anchors-v3",
+  "trustBundlePath": "records/trust/tsa-anchors-v3.json",
+  "trustBundleSha256": "a7a8043930e43de4a993df43c8afdbd19bbd85be2f6a5ae6c9a6636c42d22b7e",
+  "anchorOutcomes": [
+    {
+      "status": "unavailable",
+      "tsa": "https://freetsa.org/tsr",
+      "tsaAnchorId": "freetsa-root-2016",
+      "reason": "timestamp request failed: HTTP Error 500: Internal Server Error"
+    },
+    {
+      "status": "available",
+      "tsa": "http://timestamp.digicert.com",
+      "tsaAnchorId": "digicert-trusted-root-g4",
+      "tokenPath": "records/2026-12-12/digest-48941780787-1.digicert-trusted-root-g4.tsr",
+      "tokenSha256": "14da7d3392433167c6c57e8dcac65b94d5200c6f026bcbaa6b6154030ba780ee",
+      "tsaPolicyOid": "2.16.840.1.114412.7.1",
+      "tsaImprintAlgorithmOid": "2.16.840.1.101.3.4.2.1",
+      "tsaGenTime": "2026-12-12T06:32:33Z",
+      "tsaSignerCertificateSha256": "2da09da7f4131f9fe72db6c5e6e9c9656755af043f1ea742cc0d2120e141ebfc",
+      "tsaSignerSpkiSha256": "753596b60a629061144cbd312017bbfb77510eac20b7eadc5fafb7cabe142fd5"
+    }
+  ],
+  "supplementalOutcomes": []
+}
