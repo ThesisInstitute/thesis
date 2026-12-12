@@ -58,7 +58,10 @@ Each instrumented stage contributes two artifacts:
   Its per-call checks distinguish captured response integrity, replayed
   extraction/calculation, and failed tools.
 
-The recorder uses a private temporary directory outside the checkout. Once the
+The recorder uses a temporary directory from Python's `tempfile`, normally
+under `TMPDIR`; nothing keeps it outside the checkout if `TMPDIR` points
+there. A workspace-write stage can write `TMPDIR`, so it can rewrite that
+directory while it runs; closing that gap is an open follow-up. Once the
 agent stage ends, the runner reads and verifies the evidence, archives both
 files, and includes them in the normal manifest, complete custody inventory,
 and activity log. `command.json` explicitly names both artifacts. Corrupt or
@@ -95,8 +98,10 @@ response but seals no parsed cells: evidence that failed cannot vouch for the
 output, and a failed run whose cells still validated would refuse the whole
 docket publication as a validator status mismatch. Custody verifies the record
 with the parse-failure inventory, so a publication retains it as one failed
-trace. A failed stage may preserve an incomplete event stream (a recorded call
-with no completion event) without being promoted as a successful run. Every
+trace. Workspace mutations and failed stage commands are recorded the same
+way (see [Failed runs](thesis-analyst-runner.md#failed-runs)). A failed stage
+may preserve an incomplete event stream (a recorded call with no completion
+event) without being promoted as a successful run. Every
 other binding error still applies to a failed stage: an event with no native
 ID, a repeated completion, an unknown call ID, or an event that differs from
 its call refuses custody whether or not the stage failed.
