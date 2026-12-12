@@ -54,7 +54,7 @@ vi.mock("@/lib/forecast-publication", async (importOriginal) => {
 type Json = Record<string, unknown>;
 
 // ---------------------------------------------------------------------------
-// Differential test against receipt 0.6.2 itself.
+// Differential test against receipt 0.7.0 itself.
 // scripts/generate_receipt_current_view_fixture.py ran receipt over these rows
 // and ledgers; tests/test_receipt_current_view_fixture.py keeps the file in
 // step with the installed receipt.
@@ -104,12 +104,12 @@ function positions<T>(all: readonly T[], kept: readonly T[]): number[] {
   return kept.map((row) => all.indexOf(row));
 }
 
-describe("receipt parity: the port against receipt 0.6.2", () => {
+describe("receipt parity: the port against receipt 0.7.0", () => {
   it("reads the fixture receipt wrote with Chronicle's content keys", () => {
     expect(FIXTURE.schemaVersion).toBe(
       "thesis_receipt_current_view_fixture_v1",
     );
-    expect(FIXTURE.receiptVersion).toBe("0.6.2");
+    expect(FIXTURE.receiptVersion).toBe("0.7.0");
     expect(FIXTURE.assertionContentKeys).toEqual([
       ...CHRONICLE_ASSERTION_CONTENT_KEYS,
     ]);

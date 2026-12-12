@@ -3,7 +3,7 @@
 
 The site grades forecasts on the supersede-aware current view of the Chronicle
 ledger (site/src/data/ledger-current-view.ts), a TypeScript port of receipt
-0.6.2's ``expected_assertion_version_id``, ``_effective_assertion_id`` and
+0.7.0's ``expected_assertion_version_id``, ``_effective_assertion_id`` and
 ``effective_current_rows``, plus the assertion-version part of ``check_rows``.
 This script runs receipt itself over seeded ledgers and records what it
 returned, so a Vitest can hold the port to it:
@@ -62,7 +62,7 @@ CHRONICLE_ROWS = ROOT / "tests" / "fixtures" / "chronicle_rows_598f394d.json"
 CHRONICLE_CORRECTION_ROWS = ROOT / "tests" / "fixtures" / "chronicle_rows_8722b2da.json"
 SEED = 20260929
 SCHEMA_VERSION = "thesis_receipt_current_view_fixture_v1"
-RECEIPT_VERSION = "0.6.2"
+RECEIPT_VERSION = "0.7.0"
 
 # PolicyEngine/chronicle scripts/receipt_pins.py APPEND_GATE_SPEC
 # .assertion_content_keys at 598f394d. The resolver's writer
