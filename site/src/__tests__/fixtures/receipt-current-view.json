@@ -1,7 +1,7 @@
 {
 "schemaVersion":"thesis_receipt_current_view_fixture_v1",
 "generator":"scripts/generate_receipt_current_view_fixture.py",
-"receiptVersion":"0.6.2",
+"receiptVersion":"0.7.0",
 "seed":20260929,
 "chronicle":{"repo":"PolicyEngine/chronicle","sha":"598f394d797728f298cdd405099419a00ce94e18","path":"ledger/official_observations.jsonl","jsonlSha256":"a6c5de633e064be57cc0981fee32bc33fd22533db1c854ca7b240229cfe13cdc"},
 "chronicleCorrections":{"repo":"PolicyEngine/chronicle","sha":"8722b2da00d2cce6f76ffd350ab9931688fae57a","path":"ledger/official_observations.jsonl","jsonlSha256":"290d40eedd8f1452f6e6f9a87ae4aed74d1946d2f56fcb4e869a107a6e5a30d0"},
