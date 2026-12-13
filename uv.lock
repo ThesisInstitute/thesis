@@ -182,7 +182,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.2" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.1.0" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.2" },
-    { name = "receipt", marker = "python_full_version >= '3.11' and extra == 'custody'", specifier = "==0.6.2" },
+    { name = "receipt", marker = "python_full_version >= '3.11' and extra == 'custody'", specifier = "==0.7.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.15.7" },
     { name = "scipy", marker = "extra == 'experiments'", specifier = ">=1.15.3" },
     { name = "selectolax", marker = "extra == 'bills'", specifier = ">=0.3.21" },
@@ -2400,14 +2400,14 @@ wheels = [
 
 [[package]]
 name = "receipt"
-version = "0.6.2"
+version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography", marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fc/1e/704f8990bc7e64cf8eec79e7027ce31a75e8565c54d5f92e66c3879a8555/receipt-0.6.2.tar.gz", hash = "sha256:699a9d870e27b8a61a825103177f49991f977f4c0d58605d17b8966fc0da4a9f", size = 1622025, upload-time = "2026-09-28T18:29:42.724Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/67/c5/ac772d01010ccfcbd9d05ea3a23a71b319ce3eca15ae6c910f13b31a26bc/receipt-0.7.0.tar.gz", hash = "sha256:4c464100c1a5fd3bcbae414aea38fadba343ffff73ea2cc51594ece29c043d6a", size = 2045403, upload-time = "2026-12-12T17:55:32.924Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/78/10/0f8997293cb120d2a67c6375da77be8ad9afec88146e2043a120dd1282aa/receipt-0.6.2-py3-none-any.whl", hash = "sha256:4320a894f2c4a340583e31e2dc63e338e79fa5a8167089583bd60f0c57de2f6f", size = 235838, upload-time = "2026-09-28T18:29:41.114Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/19/7641e267746d6b5defe635ae93a7b4501053b81d9fec6184445f436579b6/receipt-0.7.0-py3-none-any.whl", hash = "sha256:a21716699cbb8dd15809c6fd9f31089e4104d0896633e707e810bcc2b97ed672", size = 214660, upload-time = "2026-12-12T17:55:31.512Z" },
 ]
 
 [[package]]

@@ -6,7 +6,7 @@ import type {
 
 // The supersede-aware current view of the Chronicle observation ledger.
 //
-// This is a port of receipt 0.6.2 (receipt.append_gate):
+// This is a port of receipt 0.7.0 (receipt.append_gate):
 // expected_assertion_version_id, _effective_assertion_id and
 // effective_current_rows, plus the assertion-version checks of check_rows,
 // with the AppendGateSpec.assertion_content_keys that PolicyEngine/chronicle

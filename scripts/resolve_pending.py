@@ -9160,7 +9160,7 @@ def bls_ledger_unit_conflict(
     keyless request.) The resolver stores a fact in its unit's base unit
     (``base_unit_row``), so the check compares that unit.
 
-    Current rows follow Chronicle's append gate (receipt 0.6.2), which the
+    Current rows follow Chronicle's append gate (receipt 0.7.0), which the
     generator follows too since chronicle#306: a row drops out when another
     row's ``assertionVersion.supersedes`` names its effective id, its explicit
     id or, for a row written before assertion versioning, its av2 content
@@ -16857,7 +16857,7 @@ def _json_object(value: object) -> dict[str, Any]:
 
 
 def effective_assertion_id(row: Mapping[str, Any]) -> str:
-    """The id Chronicle's append gate gives a row (receipt 0.6.2).
+    """The id Chronicle's append gate gives a row (receipt 0.7.0).
 
     The row's explicit ``assertionVersion.id``, else, for a row written before
     assertion versioning, its av2 content address. A correction names this id.
