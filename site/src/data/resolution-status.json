@@ -1,6 +1,6 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-12",
+  "asOf": "2026-12-13",
   "run": {
     "logAvailable": true,
     "completed": false,
@@ -807,9 +807,9 @@
     "bls.ces.nonfarm_payrolls.change.2026_11.first_print": {
       "forecastSlug": "nonfarm-payrolls-november-2026",
       "resolutionDate": "2026-12-04",
-      "state": "fetch_failed",
-      "code": "SOURCE_UNREACHABLE",
-      "reason": "The resolver's last attempt to fetch data it needs for this target (its source, a check against the source, or an archive record of it) did not return usable data."
+      "state": "resolved_this_run",
+      "code": "RESOLVED_BUT_RUN_FAILED",
+      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
     },
     "bls.cps.employed_people_by_occupation.business_financial_operations.2026_11.first_print": {
       "forecastSlug": "cps-business-financial-employment-november-2026",
@@ -883,6 +883,6 @@
       "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
     }
   },
-  "generatedAtUtc": "2026-12-12T06:49:34Z",
-  "workflowRun": "48943228387"
+  "generatedAtUtc": "2026-12-13T05:27:32Z",
+  "workflowRun": "49071257995"
 }
