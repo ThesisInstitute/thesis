@@ -1268,9 +1268,17 @@ def test_the_bills_run_must_share_the_reproduced_runs_stack(monkeypatch, tmp_pat
         return r
 
     years = range(2026, 2027) if entrypoint == "main" else range(2026, 2036)
-    for source, refuses in (("policyengine-us@1.764.6", False), ("policyengine-us@1.764.7", True)):
-        responses = [copy.deepcopy(econ)] + [statutory(y, source if y == 2026 else
-                                                       "policyengine-us@1.764.6") for y in years]
+    same, other = "policyengine-us@1.764.6", "policyengine-us@1.764.7"
+    cases = [
+        ({y: same for y in years}, False),
+        # Every bill-run container agrees with the others but not with the
+        # reproduced archive run: only joining the reproduction's stack sees it.
+        ({y: other for y in years}, True),
+        # One container differs from the rest.
+        ({y: other if y == 2026 else same for y in years}, True),
+    ]
+    for sources, refuses in cases:
+        responses = [copy.deepcopy(econ)] + [statutory(y, sources[y]) for y in years]
         ns = _driver("_measured", "_reproduces_archive", entrypoint, _wrapper=lambda: pe,
                      _preflight=lambda *a: None, _out_dir=lambda: tmp_path, print=lambda *a, **k: None,
                      economy=SimpleNamespace(map=lambda *a: iter(list(responses))),
