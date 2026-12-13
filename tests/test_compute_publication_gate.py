@@ -257,28 +257,41 @@ def test_every_committed_compute_row_is_a_registered_verified_row():
 
 
 def test_compute_edit_records_chain_to_the_committed_bill():
-    # Every hand-reviewed compute edit is recorded; the latest record must name
-    # the bill as committed and the binding that pins it.
+    # Every hand-reviewed compute edit is recorded. Exactly one record produced
+    # the bill as committed and the binding that pins it, and every record is
+    # reached from it through the bills each edit started from (a record made
+    # while merging main names main's bill under mergedWith), back to a bill a
+    # promotion record promoted.
     for slug in sorted({slug for slug, _ in attach.ROWS}):
         folder = ROOT / "bills" / "provenance" / slug
         found = [json.loads(f.read_text(encoding="utf-8")) for f in folder.glob("compute-*.json")]
         assert found and all(r["schemaVersion"] == "thesis_bill_compute_edit_v1" for r in found)
         for r in found:
             assert r["bindingUpdated"]["from"] == r["previousBill"]["sha256"]
-        # Order by the sha chain itself (several records can share a date): one
-        # record starts from a bill no other record produced, and each next one
-        # starts where the last ended.
-        produced = {r["editedBill"]["sha256"] for r in found}
-        records = [r for r in found if r["previousBill"]["sha256"] not in produced]
-        assert len(records) == 1, "the compute edit records do not form one chain"
-        while len(records) < len(found):
-            following = [r for r in found if r["previousBill"]["sha256"] == records[-1]["editedBill"]["sha256"]]
-            assert len(following) == 1, "the compute edit records do not form one chain"
-            records.append(following[0])
+        promoted = {json.loads(f.read_text(encoding="utf-8"))["promotedBill"]["sha256"]
+                    for f in folder.glob("promotion-*.json")}
+        produced = {}
+        for r in found:
+            assert r["editedBill"]["sha256"] not in produced, "two records produced the same bill"
+            produced[r["editedBill"]["sha256"]] = r
         sha = hashlib.sha256((ROOT / "bills" / f"{slug}.json").read_bytes()).hexdigest()
         bindings = json.loads((ROOT / "scripts" / "bill_forecast_bindings.json").read_text(encoding="utf-8"))
-        assert records[-1]["editedBill"]["sha256"] == records[-1]["bindingUpdated"]["to"] == sha
-        assert bindings["bills"][slug]["artifactSha256"] == sha
+        assert sha in produced, "no compute edit record produced the committed bill"
+        head = produced[sha]
+        assert head["bindingUpdated"]["to"] == sha == bindings["bills"][slug]["artifactSha256"]
+        reached, todo = set(), [sha]
+        while todo:
+            bill = todo.pop()
+            if bill in reached:
+                continue
+            reached.add(bill)
+            r = produced[bill]
+            for parent in [r["previousBill"]] + ([r["mergedWith"]] if "mergedWith" in r else []):
+                if parent["sha256"] in produced:
+                    todo.append(parent["sha256"])
+                else:
+                    assert parent["sha256"] in promoted, f"{parent['sha256']} is neither recorded nor promoted"
+        assert reached == set(produced), "a compute edit record is not on the committed bill's history"
 
 
 @pytest.mark.parametrize("swap", [
