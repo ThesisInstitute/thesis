@@ -2286,14 +2286,16 @@ def bea_archive_index_check(
     year, quarter = _bea_quarter(period)
     root = f"{BEA_ARCHIVE_SERVER_ROOT}\\{year}\\Q{quarter}\\"
     estimates: list[tuple[dt.date, str]] = []
+    parents: set[str] = set()
     for path in paths:
         if not path.startswith(root):
             return None, (
                 f"the archive index lists {path!r}, outside {year} Q{quarter}"
             )
-        folder = path[len(root) :]
-        if "\\" in folder:
-            # A subfolder of an estimate, such as UND.
+        folder, separator, _child = path[len(root) :].partition("\\")
+        if separator:
+            # BEA lists subfolders such as UND separately, in any order.
+            parents.add(folder)
             continue
         match = _BEA_ARCHIVE_ESTIMATE_FOLDER.fullmatch(folder)
         if match is None:
@@ -2303,7 +2305,10 @@ def bea_archive_index_check(
         except ValueError:
             return None, f"archive folder {folder!r} names no calendar day"
         estimates.append((day.date(), folder))
-    if not estimates:
+    unverified = parents - {folder for _day, folder in estimates}
+    if unverified:
+        return None, f"unverified archive estimate parents: {sorted(unverified)!r}"
+    if not paths:
         return f"the archive index lists no estimate for {year} Q{quarter} yet", None
     expected = bea_archive_estimate_folder(release_day)
     advance = sorted(
@@ -2339,20 +2344,34 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
     with opener.open(request, timeout=120) as response:
         final_url = response.geturl()
         _require_allowed_host(final_url, BEA_ARCHIVE_ALLOWED_HOSTS)
+        if (
+            url.endswith(".xlsx")
+            and len(response.headers.get_all("Last-Modified", [])) > 1
+        ):
+            raise ValueError(
+                "the archive workbook carries multiple Last-Modified headers"
+            )
         headers = {key.lower(): value for key, value in response.headers.items()}
         body = response.read(BEA_ARCHIVE_MAX_WORKBOOK_BYTES + 1)
     return body, headers, retrieved_at, final_url
 
 
+class BeaArchiveRefusal(str):
+    """A cached custody refusal, distinct from a transport error message."""
+
+
 def fetch_bea_archive(
     url: str,
 ) -> tuple[bytes | None, dict[str, str], str, str, str | None]:
-    """One archive read; a transport failure keeps its error and no body."""
+    """Keep URL and header refusals distinct from retryable transport errors."""
 
     retrieved_at = utc_now()
     try:
         body, headers, retrieved_at, final_url = bea_archive_http_get(url)
-    except (OSError, ValueError, http.client.HTTPException) as exc:
+    except ValueError as exc:
+        # The host pin raises ValueError on the initial URL and on redirects.
+        return None, {}, retrieved_at, url, BeaArchiveRefusal(str(exc))
+    except (OSError, http.client.HTTPException) as exc:
         return None, {}, retrieved_at, url, f"{type(exc).__name__}: {exc}"
     return body, headers, retrieved_at, final_url, None
 
@@ -2372,11 +2391,11 @@ def bea_archive_posting_refusal(
         return "the archive workbook carries no Last-Modified header"
     try:
         modified = parsedate_to_datetime(last_modified)
-    except (TypeError, ValueError, IndexError):
+        if modified.tzinfo is None:
+            raise ValueError("missing or unrecognized time zone")
+        modified_day = modified.astimezone(dt.timezone.utc).date()
+    except (TypeError, ValueError, IndexError, OverflowError):
         return f"the archive workbook's Last-Modified {last_modified!r} is unreadable"
-    if modified.tzinfo is None:
-        modified = modified.replace(tzinfo=dt.timezone.utc)
-    modified_day = modified.astimezone(dt.timezone.utc).date()
     if modified_day != release_day:
         return (
             f"the archive workbook was last modified {modified_day}, not on the "
@@ -2390,8 +2409,8 @@ def bea_archive_sheet_cells(
 ) -> tuple[dict[tuple[int, int], Any] | None, str | None]:
     """Read one worksheet of a BEA archive workbook, failing closed.
 
-    Keys are zero-based (row, column). Text cells read as str, numbers as
-    float; a formula cell refuses.
+    Keys are zero-based (row, column). Keep numeric XML values as Decimal
+    until the reader checks the registered transform against the print.
     """
 
     if len(raw) > BEA_ARCHIVE_MAX_WORKBOOK_BYTES:
@@ -2493,7 +2512,10 @@ def bea_archive_sheet_cells(
                 text = value_node.text if value_node is not None else None
                 cell_type = cell.attrib.get("t")
                 if cell_type == "s":
-                    value: Any = shared_strings[int(str(text))]
+                    index = int(str(text))
+                    if not 0 <= index < len(shared_strings):
+                        return None, f"invalid shared-string index at {reference!r}"
+                    value: Any = shared_strings[index]
                 elif cell_type == "inlineStr":
                     value = "".join(
                         node.text or ""
@@ -2507,7 +2529,7 @@ def bea_archive_sheet_cells(
                 elif text in {None, ""}:
                     value = ""
                 elif cell_type in {None, "n"}:
-                    value = float(str(text))
+                    value = Decimal(str(text))
                 else:
                     return None, f"cell {reference!r} has unknown type {cell_type!r}"
                 cells[(row_index, column_index)] = value
@@ -2519,8 +2541,9 @@ def bea_archive_sheet_cells(
 def _bea_archive_text(value: Any) -> str:
     if isinstance(value, bool):
         return ""
-    if isinstance(value, float):
-        return str(int(value)) if value.is_integer() else repr(value)
+    if isinstance(value, Decimal) and value.is_finite():
+        number = float(value)
+        return str(int(number)) if number.is_integer() else repr(number)
     return " ".join(str(value).split())
 
 
@@ -2554,9 +2577,7 @@ def bea_archive_reading(
     if text(0, 0) != archive_spec["table_title"]:
         return None, f"unexpected archive table title {text(0, 0)!r}"
     units = text(1, 0)
-    if "[Millions of dollars]" not in units or (
-        "Seasonally adjusted at annual rates" not in units
-    ):
+    if units != "[Millions of dollars] Seasonally adjusted at annual rates":
         return None, f"unexpected archive unit/basis line {units!r}"
     year, quarter = _bea_quarter(period)
     target = f"{year}Q{quarter}"
@@ -2598,7 +2619,12 @@ def bea_archive_reading(
             f"expected one {target} archive column, found {len(target_columns)}"
         )
     column = target_columns[0]
-    if column != header_columns[-1]:
+    quarters = [
+        heading
+        for col in header_columns
+        if re.fullmatch(r"\d{4}Q[1-4]", heading := text(header, col))
+    ]
+    if column != header_columns[-1] or target != max(quarters):
         return None, f"the {target} archive column is not the table's newest"
     line = str(spec["line_number"])
     rows = sorted(
@@ -2618,9 +2644,9 @@ def bea_archive_reading(
             f"{archive_spec['series_code']!r}"
         )
     printed = cells.get((row, column))
-    if isinstance(printed, bool) or not isinstance(printed, float):
+    if not isinstance(printed, Decimal):
         return None, f"archive line {line} {target} cell is not numeric: {printed!r}"
-    if not math.isfinite(printed) or printed < 0:
+    if not printed.is_finite() or printed < 0 or not math.isfinite(float(printed)):
         return None, (
             f"archive line {line} {target} cell is not a nonnegative finite "
             f"value: {printed}"
@@ -2628,9 +2654,17 @@ def bea_archive_reading(
     transform = spec.get("value_transform")
     if transform != {"operation": "multiply", "factor": 0.001}:
         return None, f"unsupported BEA value transform {transform!r}"
+    value = round(float(printed) * 0.001, 4) + 0.0
+    # Reverse the stored decimal, so even digits lost on conversion to float
+    # are checked against the original XML.
+    if Decimal(str(value)) * 1000 != printed:
+        return None, (
+            f"archive line {line} {target} print of {printed} million dollars "
+            "cannot be expressed exactly in billions at four decimal places"
+        )
     return {
-        "value": round(printed * 0.001, 4) + 0.0,
-        "printedMillions": printed,
+        "value": value,
+        "printedMillions": float(printed),
         "sheet": sheet_name,
         "row": row + 1,
         "column": target,
@@ -2734,6 +2768,8 @@ def bea_archive_first_print(
     index_raw, index_headers, index_retrieved_at, index_final_url, error = cache[
         index_url
     ]
+    if isinstance(error, BeaArchiveRefusal):
+        return missed(error)
     if index_raw is None:
         return None, BEA_ARCHIVE_INDEX_FAILED, str(error)
     if index_final_url != index_url:
@@ -2749,6 +2785,8 @@ def bea_archive_first_print(
     workbook_raw, workbook_headers, workbook_retrieved_at, workbook_final_url, error = (
         cache[workbook_url]
     )
+    if isinstance(error, BeaArchiveRefusal):
+        return missed(error)
     if workbook_raw is None:
         return None, BEA_ARCHIVE_WORKBOOK_FAILED, str(error)
     if workbook_final_url != workbook_url:

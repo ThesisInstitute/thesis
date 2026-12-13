@@ -24,19 +24,22 @@ import datetime as dt
 import email.utils
 import hashlib
 import http.client
+import http.server
 import io
 import json
 import pathlib
 import re
 import sys
+import threading
 import urllib.error
 import warnings
 import zipfile
+from decimal import Decimal
 from typing import Any
 from xml.sax.saxutils import escape
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -179,9 +182,7 @@ def test_index_check_accepts_the_q2_index() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "paths", [[], None, [QUARTER_ROOT + "Advance_July-30-2026\\UND"]]
-)
+@pytest.mark.parametrize("paths", [[], None])
 def test_index_check_defers_a_quarter_with_no_estimate_yet(paths: Any) -> None:
     assert resolve_pending.bea_archive_index_check(
         _index(paths), PERIOD, RELEASE_DAY
@@ -206,6 +207,18 @@ def test_index_check_defers_a_quarter_with_no_estimate_yet(paths: Any) -> None:
         (_index([QUARTER_ROOT + "Advance_Julember-30-2026"]), "no calendar day"),
         (_index([QUARTER_ROOT + "Advance_July-32-2026"]), "no calendar day"),
         (
+            _index([QUARTER_ROOT + "Advance_July-30-2026\\UND"]),
+            "unverified archive estimate parents",
+        ),
+        (
+            _index([*_q2_paths(), QUARTER_ROOT + "Advance_July-29-2026\\UND"]),
+            "unverified archive estimate parents",
+        ),
+        (
+            _index([*_q2_paths(), QUARTER_ROOT + "Initial_July-29-2026\\UND"]),
+            "unverified archive estimate parents",
+        ),
+        (
             _index([*_q2_paths(), QUARTER_ROOT + "Advance_July-31-2026"]),
             "not exactly the registered 'Advance_July-30-2026'",
         ),
@@ -218,6 +231,7 @@ def test_index_check_defers_a_quarter_with_no_estimate_yet(paths: Any) -> None:
             "estimates dated before the registered release day",
         ),
     ],
+    ids=lambda value: "index" if isinstance(value, bytes) else None,
 )
 def test_index_check_refuses(raw: bytes, fragment: str) -> None:
     deferral, refusal = resolve_pending.bea_archive_index_check(
@@ -286,6 +300,20 @@ def test_index_check_refuses_exactly_when_an_estimate_predates_the_day(
 def test_posting_gate(header: str | None, refused: bool) -> None:
     refusal = resolve_pending.bea_archive_posting_refusal(header, RELEASE_DAY)
     assert (refusal is not None) == refused
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Thu, 29 Oct 2026 22:30:00 -04:00",
+        "Thu, 29 Oct 2026 22:30:00 XYZ",
+        "Thu, 29 Oct 2026 22:30:00",
+        "Fri, 31 Dec 9999 23:59:59 -0100",
+    ],
+)
+def test_unreadable_posting_date_refuses(header: str) -> None:
+    refusal = resolve_pending.bea_archive_posting_refusal(header, dt.date(2026, 10, 29))
+    assert refusal is not None and "unreadable" in refusal
 
 
 @settings(max_examples=300, deadline=None)
@@ -454,8 +482,20 @@ def test_synthetic_layout_reads_like_the_official_workbook() -> None:
         (b"", "did not open"),
         (b"<!DOCTYPE html><html><title>BEA</title></html>", "did not open"),
         (_workbook(_table(A1="Table 5.3.6. Real Private Fixed Investment")), "title"),
-        (_workbook(_table(A2="[Billions of dollars] Seasonally adjusted")), "unit"),
-        (_workbook(_table(A2="[Millions of dollars] Not seasonally adjusted")), "unit"),
+        (
+            _workbook(
+                _table(A2="[Billions of dollars] Seasonally adjusted at annual rates")
+            ),
+            "unit",
+        ),
+        (
+            _workbook(
+                _table(
+                    A2="[Millions of dollars] Not Seasonally adjusted at annual rates"
+                )
+            ),
+            "unit",
+        ),
         (_workbook(_table(A3="Quarterly data from 2026Q1 to 2026Q1")), "span"),
         (_workbook(_table(A3=None)), "span"),
         (_workbook(_table(A5="Data published July 29, 2026")), "July 29"),
@@ -466,6 +506,7 @@ def test_synthetic_layout_reads_like_the_official_workbook() -> None:
         (_workbook(_table(A8="Lines")), "header row, found 0"),
         (_workbook(_table(E8="2026Q3")), "2026Q2 archive column, found 0"),
         (_workbook(_table(D8="2026Q2")), "2026Q2 archive column, found 2"),
+        (_workbook(_table(D8="2026Q3")), "not the table's newest"),
         (_workbook(_table(F8="2026Q3")), "not the table's newest"),
         (_workbook(_table(A11="2")), "line 2 row, found 2"),
         (_workbook(_table(A10=None)), "line 2 row, found 0"),
@@ -475,6 +516,11 @@ def test_synthetic_layout_reads_like_the_official_workbook() -> None:
         (_workbook(_table(E10=None)), "not numeric"),
         (_workbook(_table(E10=("b", "1"))), "not numeric"),
         (_workbook(_table(E10=-1.0)), "nonnegative finite"),
+        (_workbook(_table(E10=4623657.25)), "4623657.25 million"),
+        (
+            _workbook(_table(E10=("n", "4623657.00000000001"))),
+            "4623657.00000000001 million",
+        ),
         (_workbook(_table(E10=("n", "NaN"))), "nonnegative finite"),
         (_workbook(_table(E10=("n", "inf"))), "nonnegative finite"),
         (_workbook(_table(E10=("d", "2026-07-30"))), "unknown type 'd'"),
@@ -491,11 +537,27 @@ def test_synthetic_layout_reads_like_the_official_workbook() -> None:
         # Column BXY is the 2,001st: one past the reader's limit.
         (_workbook(_table(BXY10=1.0)), "exceeds the adapter's size"),
     ],
+    # ZIP timestamps can differ across workers collecting these mutations.
+    ids=lambda value: "workbook" if isinstance(value, bytes) else None,
 )
 def test_workbook_reader_refuses(raw: bytes, fragment: str) -> None:
     reading, refusal = _read(raw)
     assert reading is None
     assert refusal is not None and fragment in refusal
+
+
+def _shared_publication(index: int, line: str) -> bytes:
+    return _workbook(
+        _table(A5=("s", str(index))),
+        extra={"xl/sharedStrings.xml": f"<sst><si><t>{escape(line)}</t></si></sst>"},
+    )
+
+
+@pytest.mark.parametrize("index", [-1, 1])
+def test_workbook_reader_refuses_invalid_shared_string_index(index: int) -> None:
+    # Python's -1 would supply the correct date from the end of the list.
+    reading, refusal = _read(_shared_publication(index, _table()["A5"]))
+    assert reading is None and refusal == "invalid shared-string index at 'A5'"
 
 
 def test_workbook_reader_refuses_duplicate_cell_references() -> None:
@@ -539,21 +601,75 @@ def test_workbook_reader_refuses_an_unreviewed_transform() -> None:
 
 @settings(max_examples=200, deadline=None)
 @given(st.binary(max_size=4096))
+@example(raw=_workbook())
 def test_no_bytes_raise_from_the_workbook_reader(raw: bytes) -> None:
     reading, refusal = _read(raw)
-    assert reading is None and isinstance(refusal, str)
+    assert (reading is not None) != (refusal is not None)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    mutation=st.sampled_from(["cell", "E10", "E26", "shared string", "relationship"]),
+    data=st.data(),
+)
+def test_structured_workbook_mutations(mutation: str, data: st.DataObject) -> None:
+    series = RD if mutation == "E26" else NONRES
+    if mutation == "shared string":
+        raw = _shared_publication(
+            data.draw(st.integers(-2, 2)),
+            data.draw(st.one_of(st.just(_table()["A5"]), st.text(max_size=50))),
+        )
+    elif mutation == "relationship":
+        raw = _workbook(
+            target=data.draw(
+                st.one_of(
+                    st.sampled_from(
+                        ["/xl/worksheets/sheet1.xml", "worksheets/sheet1.xml"]
+                    ),
+                    st.text(alphabet="abc./012", max_size=30),
+                )
+            ),
+            target_mode=data.draw(st.sampled_from([None, "Internal", "External"])),
+        )
+    else:
+        reference = mutation
+        if mutation == "cell":
+            reference = data.draw(
+                st.sampled_from(["A1", "A2", "A3", "A5", "D8", "E8", "C10", "D10"])
+            )
+        # Numeric replacements are distinct from both original target cells.
+        replacement = data.draw(
+            st.one_of(st.none(), st.integers(-10, 900_000), st.text(max_size=50))
+        )
+        raw = _workbook(_table(**{reference: replacement}))
+
+    reading, refusal = _read(raw, series)
+    assert (reading is not None) != (refusal is not None)
+    if mutation in {"E10", "E26"} and reading is not None:
+        assert reading["value"] != (4623.657 if series == NONRES else 937.772)
 
 
 @settings(max_examples=100, deadline=None)
-@given(st.integers(min_value=0, max_value=10**13))
+@given(
+    st.one_of(
+        st.integers(min_value=0, max_value=10**13).map(Decimal),
+        st.decimals(min_value=0, max_value=10**13, places=2),
+    )
+)
+@example(printed=Decimal("4623657.25"))
+@example(printed=Decimal("4623657.1"))
 def test_every_printed_value_converts_by_the_registered_transform(
-    printed: int,
+    printed: Decimal,
 ) -> None:
-    reading, refusal = _read(_workbook(_table(E10=float(printed))))
+    reading, refusal = _read(_workbook(_table(E10=("n", str(printed)))))
+    if printed != printed.quantize(Decimal("0.1")):
+        assert reading is None and refusal is not None and str(printed) in refusal
+        return
     assert refusal is None and reading is not None
     assert reading["printedMillions"] == float(printed)
-    assert reading["value"] == round(printed * 0.001, 4) + 0.0
+    assert reading["value"] == round(float(printed) * 0.001, 4) + 0.0
     dollars = printed * 10**6
+    assert Decimal(str(reading["value"])) * 10**9 == dollars
     if dollars <= ledger_units.MAX_SAFE_INTEGER:
         assert ledger_units.to_base(reading["value"], "usd_billions") == dollars
     else:
@@ -788,6 +904,71 @@ def test_the_host_pin_holds_before_any_request() -> None:
     assert body is None and headers == {}
     assert final_url == "https://archive.example/histdata/Files/x.xlsx"
     assert error is not None and "not in adapter allowlist" in error
+
+
+@pytest.mark.parametrize(
+    ("failure", "fragment"),
+    [
+        ("index redirect", "not in adapter allowlist"),
+        ("workbook redirect", "not in adapter allowlist"),
+        ("duplicate timestamp", "multiple Last-Modified headers"),
+    ],
+)
+def test_archive_http_custody_refusals(
+    monkeypatch: pytest.MonkeyPatch, failure: str, fragment: str
+) -> None:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - HTTP handler API
+            resource = "index" if self.path.startswith("/index?") else "workbook"
+            if failure == f"{resource} redirect":
+                self.send_response(302)
+                self.send_header("Location", f"https://localhost:{server.server_port}/")
+                self.end_headers()
+                return
+            self.send_response(200)
+            if resource == "workbook":
+                # A dict alone would keep only the second, in-window date.
+                self.send_header("Last-Modified", "Fri, 31 Jul 2026 13:48:02 GMT")
+                self.send_header("last-modified", WORKBOOK_HEADERS["last-modified"])
+            self.end_headers()
+            self.wfile.write(INDEX if resource == "index" else _workbook())
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        origin = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("no_proxy", "*")
+        monkeypatch.setattr(
+            resolve_pending, "BEA_ARCHIVE_ALLOWED_HOSTS", ("127.0.0.1",)
+        )
+        monkeypatch.setattr(resolve_pending, "BEA_ARCHIVE_INDEX_URL", origin + "/index")
+        monkeypatch.setattr(resolve_pending, "BEA_ARCHIVE_FILES_URL", origin + "/files")
+        # Allow plain HTTP only on this server. The redirect goes through
+        # the real pinned handler and the original host check.
+        url_host = resolve_pending._url_host
+        monkeypatch.setattr(
+            resolve_pending,
+            "_url_host",
+            lambda url: "127.0.0.1" if url.startswith(origin + "/") else url_host(url),
+        )
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            capture, head, detail = resolve_pending.bea_archive_first_print(
+                _spec(NONRES), _archive_spec(NONRES), PERIOD, RELEASE_DAY, {}
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+
+    assert capture is None and head == MISSED
+    assert fragment in detail
+    ref = f"{NONRES}.2026_q2.first_print"
+    statuses, _summary = resolution_status.parse_resolver_log(
+        f"  {head}: {ref} — {detail}\n", {ref}
+    )
+    assert (statuses[ref]["state"], statuses[ref]["code"]) == (
+        "refused",
+        "FIRST_PRINT_WINDOW_MISSED",
+    )
 
 
 # --- the main loop -------------------------------------------------------------

@@ -256,12 +256,16 @@ the quarterly seed uses the default `release-calendar` basis.
 
 The two Table 5.3.5 bindings above have a second route. When a cell stays
 pending past its registered release day, the resolver reads BEA's Data Archive
-copy of that day's release: the Section 5 workbook in the quarter's
-`Advance_<Month>-<DD>-<YYYY>` folder at `https://apps.bea.gov/histdata/`. It
-resolves only when BEA's archive index lists that folder as the quarter's only
-advance estimate and lists no estimate dated earlier, the workbook's sheet
-`T50305-Q` prints `Data published` with the release day, and BEA's server
-dates the workbook's last modification to that UTC day. Anything else refuses.
+copy of the Section 5 workbook in the quarter's `Advance_<Month>-<DD>-<YYYY>`
+folder at `https://apps.bea.gov/histdata/`. A transport failure or a quarter
+the index does not yet list defers resolution. The archive leg refuses with
+`FIRST_PRINT_WINDOW_MISSED` if it cannot verify first-print custody. The
+index must list that folder as the quarter's only advance estimate, list no
+earlier estimate and identify the parent of every subfolder. Sheet
+`T50305-Q` must print the release day on its `Data published` line, and the
+workbook's single `Last-Modified` timestamp must fall on that UTC day. The
+resolver also applies its usual binding, release-window, plausibility,
+provenance and catalog checks, each with its own refusal.
 On the 2026 Q2 advance workbook the route reads 4,623.657 and 937.772 USD
 billions, the values the live iTable leg read on 2026-08-07
 (`tests/fixtures/bea_archive/README.md`, `tests/test_bea_archive_first_print.py`).
