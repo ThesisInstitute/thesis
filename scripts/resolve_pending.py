@@ -14050,7 +14050,7 @@ def ledger_state(repo: str, branch: str, path: str) -> tuple[str, str, str]:
 
 
 class GhApiError(RuntimeError):
-    """A failed gh invocation, with the HTTP status if gh reported one."""
+    """A failed request, with the HTTP status when response headers were requested."""
 
     def __init__(self, message: str, *, status: int | None = None) -> None:
         super().__init__(message)
@@ -14067,11 +14067,17 @@ def _gh_api(
     timeout: float | None = None,
     deadline: float | None = None,
     clock: Callable[[], float] = time.monotonic,
+    expect_created: bool = False,
 ) -> str:
     # Without `--input -` gh ignores stdin and sends an empty request body
     # (GitHub answers 422 "nil is not an object"); the flag precedes the
     # endpoint so callers' path arguments stay the trailing tokens.
     body_flags = ["--input", "-"] if input_body is not None else []
+    decoding = {}
+    if expect_created:
+        body_flags.append("--include")
+        # A truncated body or diagnostic must not hide the status line.
+        decoding = {"encoding": "utf-8", "errors": "replace"}
     command = ["gh", "api", *body_flags, *args]
     body = json.dumps(input_body) if input_body is not None else None
     if deadline is not None:
@@ -14090,17 +14096,33 @@ def _gh_api(
             capture_output=True,
             text=True,
             timeout=timeout,
+            **decoding,
         )
     except subprocess.TimeoutExpired as exc:
         raise GhApiTimeout(
             f"gh api {' '.join(args)} timed out after {timeout:g} s"
         ) from exc
+    status = None
+    if expect_created:
+        # A redirect can end in a successful GET. Conversely, gh can fail
+        # reading the body after GitHub has already confirmed creation.
+        stdout = completed.stdout or ""
+        match = re.match(r"HTTP/\S+ ([0-9]{3})\b", stdout)
+        status = int(match[1]) if match else None
+        if status == 201:
+            separator = re.search(r"\r?\n\r?\n", stdout)
+            return stdout[separator.end():] if separator else ""
+        if completed.returncode == 0:
+            received = f"HTTP {status}" if status is not None else "no HTTP status"
+            raise GhApiError(
+                f"gh api {' '.join(args)} returned {received}, expected 201",
+                status=status,
+            )
     if completed.returncode != 0:
         stderr = completed.stderr.strip()
-        status = re.search(r"\(HTTP ([0-9]{3})\)\Z", stderr)
         raise GhApiError(
             f"gh api {' '.join(args)} failed: {stderr[:500]}",
-            status=int(status[1]) if status else None,
+            status=status,
         )
     return completed.stdout
 
@@ -16075,7 +16097,7 @@ LEDGER_CURATION_ISSUE_SECONDS = 120.0
 
 
 class LedgerCurationUnconfirmed(LedgerProposalError):  # noqa: N818
-    """GitHub may have created the issue or comment despite gh's failure."""
+    """GitHub may have created the issue or comment without confirmation."""
 
 
 def _open_ledger_curation_issue(
@@ -16113,8 +16135,8 @@ def _file_ledger_curation_issue(
 ) -> str:
     """Comment on the open curation issue or open one and report its location.
 
-    The lookup and a single POST share one deadline. Only an HTTP 4xx
-    confirms that GitHub rejected a POST. Never retry an uncertain write.
+    The lookup and a single POST share one deadline. HTTP 201 confirms
+    creation and 4xx confirms rejection. Never retry an uncertain write.
     """
     deadline = clock() + LEDGER_CURATION_ISSUE_SECONDS
     issue = _open_ledger_curation_issue(repo, deadline=deadline, clock=clock)
@@ -16125,6 +16147,7 @@ def _file_ledger_curation_issue(
                 "POST",
                 f"repos/{repo}/issues/{issue['number']}/comments",
                 input_body={"body": body},
+                expect_created=True,
                 deadline=deadline,
                 clock=clock,
             )
@@ -16134,6 +16157,7 @@ def _file_ledger_curation_issue(
             "POST",
             f"repos/{repo}/issues",
             input_body={"title": LEDGER_CURATION_ISSUE_TITLE, "body": body},
+            expect_created=True,
             deadline=deadline,
             clock=clock,
         )
@@ -16144,15 +16168,16 @@ def _file_ledger_curation_issue(
             f"{exc}. GitHub may have applied the POST. Check the open issue "
             f'in {repo} titled "{LEDGER_CURATION_ISSUE_TITLE}".'
         ) from exc
-    # A successful POST confirms creation even if the response is unreadable.
+    # HTTP 201 confirms creation even if the response body is unreadable.
     try:
         created = json.loads(response)
     except (ValueError, RecursionError):
         created = None
     if isinstance(created, dict):
-        location = created.get("html_url") or created.get("number")
-        if location:
-            return str(location)
+        if created.get("html_url"):
+            return str(created["html_url"])
+        if type(created.get("number")) is int:
+            return f"{repo}#{created['number']}"
     return f"{repo} (issue created, but GitHub's response named no URL)"
 
 

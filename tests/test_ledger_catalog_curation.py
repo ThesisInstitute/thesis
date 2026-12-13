@@ -34,6 +34,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
+from http import HTTPStatus
 
 import pytest
 from hypothesis import HealthCheck, assume, example, given, settings
@@ -195,6 +196,8 @@ _FILING_START = 10_000.0
 _FILED = "ledger curation filed:"
 _UNCONFIRMED = "ledger curation issue filing unconfirmed:"
 _FAILED = "could not file the ledger curation issue:"
+_NO_LOCATION = f"{REPO} (issue created, but GitHub's response named no URL)"
+_ISSUE_URL = "https://x/512"
 
 
 def _assert_filing_outcome(out: str, expected: str) -> None:
@@ -203,6 +206,14 @@ def _assert_filing_outcome(out: str, expected: str) -> None:
         if line.lstrip().startswith((_FILED, _UNCONFIRMED, _FAILED))
     ]
     assert len(outcomes) == 1 and outcomes[0].startswith(expected), out
+
+
+def _included_response(status: int, body: str) -> str:
+    return (
+        f"HTTP/2.0 {status} {HTTPStatus(status).phrase}\n"
+        "Content-Type: application/json\r\n"
+        f"\r\n{body}"
+    )
 
 
 @dataclasses.dataclass
@@ -218,6 +229,7 @@ class _IssueGh:
     match: bool = False
     latencies: list[float | None] = dataclasses.field(default_factory=list)
     lookup_error: str = ""
+    post_status: int | None = 201
     post_error: str = ""
     post_response: str = '{"number": 99, "html_url": "https://x/99"}'
     calls: list[tuple[str, float, float]] = dataclasses.field(
@@ -250,12 +262,18 @@ class _IssueGh:
                     for k in range(100)
                 ])
             else:
-                issue = {"number": 512, "title": rp.LEDGER_CURATION_ISSUE_TITLE}
+                issue = {
+                    "number": 512, "title": rp.LEDGER_CURATION_ISSUE_TITLE,
+                    "html_url": _ISSUE_URL,
+                }
                 stdout = json.dumps([issue] if self.match else [])
-        elif self.post_error:
-            return subprocess.CompletedProcess(command, 1, stderr=self.post_error)
         else:
-            stdout = self.post_response
+            stdout = self.post_response if self.post_status is not None else ""
+            if "--include" in command and self.post_status is not None:
+                stdout = _included_response(self.post_status, stdout)
+            return subprocess.CompletedProcess(
+                command, 1 if self.post_error else 0, stdout, self.post_error
+            )
         return subprocess.CompletedProcess(command, 0, stdout=stdout)
 
 
@@ -317,17 +335,19 @@ def test_gh_api_checks_the_deadline_after_serializing_the_post(
 
     def run(command, *, timeout, **kwargs):
         timeouts.append(timeout)
-        return subprocess.CompletedProcess(command, 0, stdout="{}")
+        return subprocess.CompletedProcess(
+            command, 0, stdout="HTTP/1.1 201 Created\nX-Test: 1\n\n{}"
+        )
 
     def post():
-        rp._gh_api(
+        return rp._gh_api(
             "-X", "POST", f"repos/{REPO}/issues", input_body={"body": "test"},
-            deadline=deadline, clock=clock, timeout=timeout,
+            expect_created=True, deadline=deadline, clock=clock, timeout=timeout,
         )
 
     monkeypatch.setattr(rp.json, "dumps", slow_dumps)
     monkeypatch.setattr(rp.subprocess, "run", run)
-    post()  # Serialization leaves one second.
+    assert post() == "{}"  # Serialization leaves one second.
     assert timeouts == [expected]
     with pytest.raises(rp.LedgerProposalError, match="ran out of the 120 s allowed"):
         post()  # Four seconds elapsed after the second serialization.
@@ -344,50 +364,93 @@ def test_gh_api_does_not_spawn_at_exact_expiry(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "stderr, status",
+    "stderr",
     [
-        ("gh: " + "x" * 500 + " (HTTP 422)\n", 422),
-        ("gh: Gateway Timeout (HTTP 504)\n", 504),
-        ("gh: (HTTP 404) followed by a connection error", None),
+        "gh: " + "x" * 500 + " (HTTP 422)\n",
+        "gh: Gateway Timeout (HTTP 504)\n",
+        "gh: Not Found (HTTP 404)\n",
     ],
-    ids=["truncated", "gateway", "nonterminal"],
+    ids=["truncated", "gateway", "not-found"],
 )
-def test_gh_api_preserves_the_error_message_and_reads_the_status_suffix(
-    monkeypatch, stderr, status
-) -> None:
-    gh = _IssueGh(_FakeClock(_FILING_START), lookup_error=stderr)
-    monkeypatch.setattr(rp.subprocess, "run", gh)
+def test_gh_api_preserves_the_get_command_and_error(monkeypatch, stderr) -> None:
     endpoint = f"repos/{REPO}/issues?state=open&page=1"
+
+    def run(command, **kwargs):
+        assert command == ["gh", "api", endpoint]
+        assert kwargs == {
+            "input": None, "capture_output": True, "text": True, "timeout": 7,
+        }
+        return subprocess.CompletedProcess(command, 1, stderr=stderr)
+
+    monkeypatch.setattr(rp.subprocess, "run", run)
     with pytest.raises(RuntimeError) as caught:
         rp._gh_api(endpoint, timeout=7)
     assert str(caught.value) == f"gh api {endpoint} failed: {stderr.strip()[:500]}"
+    assert caught.value.status is None
+    assert rp._is_github_not_found(caught.value) == ("HTTP 404" in stderr)
+
+
+@pytest.mark.parametrize(
+    "stdout, status",
+    [
+        (_included_response(502, "upstream (HTTP 422)"), 502),
+        ("connection reset\nHTTP/2.0 201 Created\n", None),
+        ("HTTP/2.0 2010\n", None),
+    ],
+    ids=["bad-gateway", "not-first-line", "invalid-code"],
+)
+def test_gh_api_takes_the_post_error_status_only_from_the_status_line(
+    monkeypatch, stdout, status
+) -> None:
+    def run(command, **kwargs):
+        return subprocess.CompletedProcess(
+            command, 1, stdout, "gh: upstream (HTTP 422)"
+        )
+
+    monkeypatch.setattr(rp.subprocess, "run", run)
+    with pytest.raises(rp.GhApiError) as caught:
+        rp._gh_api("-X", "POST", f"repos/{REPO}/issues", expect_created=True)
     assert caught.value.status == status
 
 
 @pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
 @pytest.mark.parametrize("match", [False, True], ids=["create", "comment"])
 @pytest.mark.parametrize(
-    "stderr, expected",
+    "status, stderr, expected",
     [
-        ("net/http: timeout awaiting response headers", _UNCONFIRMED),
-        ("gh: Gateway Timeout (HTTP 504)\n", _UNCONFIRMED),
-        ("gh: Validation Failed (HTTP 422)\n", _FAILED),
-        ("gh: Not Found (HTTP 404)\n", _FAILED),
+        (None, "net/http: timeout awaiting response headers", _UNCONFIRMED),
+        (None, "", _UNCONFIRMED),
+        (200, "", _UNCONFIRMED),
+        (301, "", _UNCONFIRMED),
+        (307, "", _UNCONFIRMED),
+        (403, "gh: Forbidden (HTTP 403)\nThis API needs the repo scope.", _FAILED),
+        (404, "gh: HTTP 404", _FAILED),
+        (422, "gh: Validation Failed (HTTP 422)\n", _FAILED),
+        (502, "gh: upstream (HTTP 422)", _UNCONFIRMED),
+        (504, "gh: Gateway Timeout (HTTP 504)\n", _UNCONFIRMED),
     ],
-    ids=["network-timeout", "504", "422", "404"],
+    ids=[
+        "timeout", "no-status", "200", "301", "307", "403", "404", "422", "502", "504",
+    ],
 )
 def test_filing_post_reports_only_a_4xx_as_rejected(
-    monkeypatch, capsys, report, match, stderr, expected
+    monkeypatch, capsys, report, match, status, stderr, expected
 ) -> None:
     clock = _FakeClock(_FILING_START)
-    gh = _IssueGh(clock, match=match, post_error=stderr)
+    gh = _IssueGh(clock, match=match, post_status=status, post_error=stderr)
+    if status == 200:  # A redirect turned the POST into a GET.
+        gh.post_response = '[{"number": 99}]'
     monkeypatch.setattr(rp.subprocess, "run", gh)
     report(clock)
     endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
     assert [path for path, _ in gh.posts] == [endpoint]
     out = capsys.readouterr().out
     _assert_filing_outcome(out, expected)
-    assert stderr.strip() in out
+    if stderr:
+        assert f"gh api -X POST {endpoint} failed: {stderr.strip()}" in out
+    else:
+        received = f"HTTP {status}" if status else "no HTTP status"
+        assert f"returned {received}, expected 201" in out
     assert ("GitHub may have applied" in out) == (expected == _UNCONFIRMED)
 
 
@@ -424,18 +487,78 @@ def test_expiry_before_the_post_cannot_have_filed(monkeypatch, capsys, report) -
 
 
 @pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
-@pytest.mark.parametrize("response", ["{", "[]", "{}"])
-def test_a_successful_create_without_a_location_is_filed(
-    monkeypatch, capsys, report, response
+@pytest.mark.parametrize("match", [False, True], ids=["create", "comment"])
+@pytest.mark.parametrize(
+    "response, location",
+    [
+        ("{", _NO_LOCATION),
+        ("[]", _NO_LOCATION),
+        ("{}", _NO_LOCATION),
+        ('{"number": 99}', f"{REPO}#99"),
+        ('{"number": 99, "html_url": "https://x/99"}', "https://x/99"),
+    ],
+    ids=["unreadable", "list", "empty", "number", "url"],
+)
+def test_filing_post_reports_the_issue_location_on_201(
+    monkeypatch, capsys, report, match, response, location
 ) -> None:
     clock = _FakeClock(_FILING_START)
-    gh = _IssueGh(clock, post_response=response)
+    gh = _IssueGh(clock, match=match, post_response=response)
     monkeypatch.setattr(rp.subprocess, "run", gh)
     report(clock)
-    assert [path for path, _ in gh.posts] == [f"repos/{REPO}/issues"]
+    endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
+    assert [path for path, _ in gh.posts] == [endpoint]
     out = capsys.readouterr().out
     _assert_filing_outcome(out, _FILED)
-    assert f"{REPO} (issue created" in out and "no URL" in out
+    assert f"{_FILED} {_ISSUE_URL if match else location}\n" in out
+
+
+_CREATED = _included_response(201, "").encode()
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+@pytest.mark.parametrize("match", [False, True], ids=["create", "comment"])
+@pytest.mark.parametrize(
+    "stdout, stderr, code, expected",
+    [
+        (_CREATED + b"\xff", b"", 0, _FILED),
+        (_CREATED + b'{"title":"\xe2', b"unexpected EOF", 1, _FILED),
+        (b"", b"connection reset \xff", 1, _UNCONFIRMED),
+    ],
+    ids=["invalid-body", "truncated-body", "invalid-stderr"],
+)
+def test_filing_post_decodes_malformed_output_from_a_real_child(
+    monkeypatch, capsys, report, match, stdout, stderr, code, expected
+) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock, match=match)
+    real_run = subprocess.run
+    posts = []
+    child = (
+        "import sys\n"
+        f"sys.stdout.buffer.write({stdout!r})\n"
+        f"sys.stderr.buffer.write({stderr!r})\n"
+        f"sys.exit({code})"
+    )
+
+    def run(command, **kwargs):
+        if "POST" not in command:
+            return gh(command, **kwargs)
+        posts.append(command)
+        return real_run([sys.executable, "-c", child], **kwargs)
+
+    monkeypatch.setattr(rp.subprocess, "run", run)
+    report(clock)
+    (post,) = posts
+    assert "--include" in post
+    endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
+    assert post[-1] == endpoint
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, expected)
+    if expected == _FILED:
+        assert f"{_FILED} {_ISSUE_URL if match else _NO_LOCATION}\n" in out
+    else:
+        assert "connection reset \ufffd" in out
 
 
 @pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
@@ -478,6 +601,7 @@ def test_a_post_applied_without_a_response_is_unconfirmed(
     assert f'open issue in {REPO} titled "{rp.LEDGER_CURATION_ISSUE_TITLE}"' in out
 
 
+@example(origin=10_000_000.0, latencies=[60.0, 60.0], open_pages=1, match=False)
 @example(origin=10_000.0, latencies=[30.0, 20.0], open_pages=1, match=True)
 @example(origin=0.0, latencies=[60.0, 60.0], open_pages=1, match=False)
 @settings(max_examples=300, deadline=None)
@@ -514,7 +638,7 @@ def test_issue_filing_ends_by_its_deadline_and_files_whatever_fits(
     assert gh.calls
     for _endpoint, timeout, at in gh.calls:  # F1
         assert at < deadline and timeout == deadline - at
-    assert clock.now <= deadline + 1e-9  # F2
+    assert clock.now - deadline <= 1e-9  # F2
     # F3 and U: predict the outcome from the pages and latencies alone.
     pages = open_pages + 1
     expected = _FAILED
