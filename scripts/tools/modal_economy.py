@@ -29,8 +29,14 @@ minus household_benefits delta — NEVER the household_net_income proxy, which
 lumps state tax spillover into a "federal" number. State spillover is reported
 separately; the net-income delta is carried as a labeled cross-check only.
 
+Reform (2026-12-13): both entrypoints price S.3596 as written, a $1 phase-in
+threshold, and write buildP-statutory-*.json and compute-row-statutory-2026.json.
+The archived buildP-economy-2026.json, buildP-sweep-2026-2035.json and
+compute-row-2026.json priced a $0 threshold, a proxy; their bill row carries
+publication_hold "reform_mismatch" (scripts/tools/attach_compute.py STATUTE).
+
 Run:
-    modal run scripts/tools/modal_economy.py            # single year (2026)
+    modal run scripts/tools/modal_economy.py::main      # single year (2026)
     modal run scripts/tools/modal_economy.py::sweep     # ten-year sweep, parallel
 (set PYTHONIOENCODING=utf-8 on Windows or the Modal CLI's checkmark crashes cp1252)
 
@@ -47,6 +53,13 @@ import modal
 # Certified stack for build P (per the build's release_manifest.json).
 PE_US = "1.764.6"
 PE_CORE = "3.26.11"
+# PyPI no longer serves policyengine-us 1.764.6 and no tag names it (checked
+# 2026-12-13); this commit's pyproject.toml declares that version, so the image
+# builds it from GitHub's archive of the commit. Its dependencies are not pinned,
+# so an image built today can differ from the one behind the archived runs:
+# every entrypoint first re-runs the archived run and records nothing unless it
+# reproduces that run's artifact exactly (_reproduces_archive).
+PE_US_COMMIT = "92e6052d3e057c4e03b955d01a7ee4e3c2fb3131"
 BUILD_P = "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z"
 DATASET = f"hf://datasets/policyengine/populace-us/populace_us_2024.h5@{BUILD_P}"
 REMOTE_TOOLS = "/opt/thesis-tools"  # where the audited wrapper lands in the container
@@ -56,12 +69,21 @@ def _out_dir() -> Path:
     # this file at a shallow path where .parents[2] raises IndexError at import.
     return Path(__file__).resolve().parents[2] / "bills" / "stronger-start-working-families-act"
 
-STRONGER_START = {"gov.irs.credits.ctc.refundable.phase_in.threshold": {"2026-01-01.2100-12-31": 0}}
+# S.3596 §2: strikes "$3,000" in IRC §24(d)(1)(B)(i) and inserts "$1", and
+# strikes the §24(h)(6) $2,500 override, for taxable years beginning after 2025.
+STRONGER_START = {"gov.irs.credits.ctc.refundable.phase_in.threshold": {"2026-01-01.2100-12-31": 1}}
+# What the 2026-07-31 and 2026-10-22 runs priced: a $0 threshold, a proxy for the
+# bill, not the bill. Re-run only to check the image reproduces their artifact.
+ARCHIVED_PROXY = {"gov.irs.credits.ctc.refundable.phase_in.threshold": {"2026-01-01.2100-12-31": 0}}
+ARCHIVED_ECONOMY = "buildP-economy-2026.json"
+# The bill's own runs land beside the archived proxy runs, never over them.
+STATUTORY_ECONOMY = "buildP-statutory-economy-2026.json"
+STATUTORY_ROW = "compute-row-statutory-2026.json"
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install(
-        f"policyengine-us=={PE_US}",
+        f"policyengine-us @ https://github.com/PolicyEngine/policyengine-us/archive/{PE_US_COMMIT}.tar.gz",
         f"policyengine-core=={PE_CORE}",
         "microdf-python",
         "huggingface-hub",
@@ -242,6 +264,31 @@ def _measured(result: dict, reform: dict, year: int) -> tuple:
     return result["pe_us_version"], result["pe_core_version"], val["param_source"], val["checked_existence"]
 
 
+def _reproduces_archive(result: dict, archived: dict) -> None:
+    """The image must be the stack behind the archived run. Its model is built
+    from source with unpinned dependencies, so before anything is recorded the
+    archived run is repeated, and its result must equal the archived artifact
+    exactly (type-strict, every field): any difference means another stack."""
+    def leaves(obj, path=()):
+        if isinstance(obj, dict) and obj:
+            for key, value in obj.items():
+                yield from leaves(value, path + (key,))
+        elif isinstance(obj, list) and obj:
+            for i, value in enumerate(obj):
+                yield from leaves(value, path + (i,))
+        else:
+            yield path, json.dumps(obj, sort_keys=True)
+
+    if json.dumps(result, sort_keys=True) == json.dumps(archived, sort_keys=True):
+        return
+    got, want = dict(leaves(result)), dict(leaves(archived))
+    differ = sorted((p for p in set(got) | set(want) if got.get(p) != want.get(p)), key=str)
+    raise SystemExit("this image does not reproduce the archived run — recording nothing; "
+                     f"{len(differ)} field(s) differ, first: "
+                     + "; ".join(f"{'.'.join(map(str, p))}: {got.get(p)} != {want.get(p)}"
+                                 for p in differ[:5]))
+
+
 def _record(pe, result: dict, provision: str, reform: dict, year: int) -> dict:
     """Register the remote result in the wrapper's audit trail and emit the
     bill.json compute row via pe.compute_block — the artifact goes through the
@@ -274,15 +321,18 @@ def _record(pe, result: dict, provision: str, reform: dict, year: int) -> dict:
 def main():
     pe = _wrapper()
     _preflight(pe, STRONGER_START)
-    result = economy.remote(STRONGER_START, 2026)
+    archived = json.loads((_out_dir() / ARCHIVED_ECONOMY).read_text(encoding="utf-8"))
+    proxy, result = economy.map([ARCHIVED_PROXY, STRONGER_START], [2026, 2026])
+    print(json.dumps({"archived_run_repeated": proxy}, indent=2))
     print(json.dumps(result, indent=2))
+    _reproduces_archive(proxy, archived)
     block = _record(pe, result,
                     "Sec. 2 — strike refundable CTC earnings threshold ($2,500 -> $1)",
                     STRONGER_START, 2026)
     print(json.dumps(block, indent=2))
-    with open(_out_dir() / "buildP-economy-2026.json", "w") as f:
+    with open(_out_dir() / STATUTORY_ECONOMY, "w") as f:
         json.dump(result, f, indent=2)
-    with open(_out_dir() / "compute-row-2026.json", "w") as f:
+    with open(_out_dir() / STATUTORY_ROW, "w") as f:
         json.dump(block, f, indent=2)
 
 
@@ -292,10 +342,15 @@ def sweep(start: int = 2026, end: int = 2035):
     modal run scripts/tools/modal_economy.py::sweep"""
     pe = _wrapper()
     _preflight(pe, STRONGER_START)
+    archived = json.loads((_out_dir() / ARCHIVED_ECONOMY).read_text(encoding="utf-8"))
     years = list(range(start, end + 1))
+    proxy, *results = economy.map([ARCHIVED_PROXY] + [STRONGER_START] * len(years),
+                                  [archived["year"]] + years)
+    print(json.dumps({"archived_run_repeated": proxy}, indent=2))
+    _reproduces_archive(proxy, archived)
     rows = []
     provenance = set()
-    for year, res in zip(years, economy.map([STRONGER_START] * len(years), years), strict=True):
+    for year, res in zip(years, results, strict=True):
         provenance.add(_measured(res, STRONGER_START, year))
         rows.append({
             "year": res["year"],
@@ -319,6 +374,6 @@ def sweep(start: int = 2026, end: int = 2035):
            "certification": certification,
            "years": rows, "ten_year_budgetary_impact": total}
     print(json.dumps(out, indent=2))
-    with open(_out_dir() / f"buildP-sweep-{start}-{end}.json", "w") as f:
+    with open(_out_dir() / f"buildP-statutory-sweep-{start}-{end}.json", "w") as f:
         json.dump(out, f, indent=2)
     print(f"TOTAL {start}-{end}: ${total/1e9:,.1f}B")

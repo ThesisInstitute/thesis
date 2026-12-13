@@ -120,7 +120,7 @@ class of failure as the brier CLI emoji crash).
 | CALL-1 | Current-law baseline is policy id 2 | `baseline_id('us') = 2` |
 | CALL-2 | Policy 2 is a real current-law record | `policy/2 label='Current law', keys=['id', 'country_id', 'label', 'api_version', 'policy_json', 'policy_hash']` |
 | STAT-1 | The baseline value the bill removes is $2,500 | `param('2026-01-01') = 2500` (`gov.irs.credits.ctc.refundable.phase_in.threshold`, 1.784.3 tree; also `2500` at 2025-01-01 and 2027-01-01, captured ~10:52) |
-| STAT-2 | Statute-vs-encoding discrepancy is **recorded**, not hidden | S.3596 §2(a) strikes `"$3,000"→"$1"`, §2(b) removes §24(h)(6) ($2,500) ⇒ statutory threshold **$1**; PE policy 85587 `policy_json` (fetched live) and `bills/…/reform.json` encode **0**. Economically identical; the $1-vs-$0 choice is catalogued in the bill artifact and CHECKLIST. |
+| STAT-2 | Statute-vs-encoding discrepancy is **recorded**, not hidden | S.3596 §2(a) strikes `"$3,000"→"$1"`, §2(b) removes §24(h)(6) ($2,500) ⇒ statutory threshold **$1**; PE policy 85587 `policy_json` (fetched live) and `bills/…/reform.json` encode **0**. *Corrected 2026-12-13 (§8b):* this row called the two economically identical. They are not, so the $0 rows are held, not merely catalogued. |
 
 Dataset pinning facts (captured earlier today): HF tag list shows
 `populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z` as the
@@ -308,6 +308,41 @@ certified. Every metric reproduces the 2026-07-31 run bit for bit: 2026
 poverty, deciles, winners/losers and Gini identical. The headline did not move;
 only now is it proven at exact runtime. Edit record:
 `bills/provenance/s3596-119/compute-recertification-2026-10-22.json`.
+
+## 8b. The certified runs priced a proxy, not the bill (Codex review 2026-11-30, twin 2026-12-12; held 2026-12-13)
+
+S.3596 §2 strikes "$3,000" in IRC §24(d)(1)(B)(i), inserts "$1", and strikes
+the §24(h)(6) $2,500 override, for taxable years beginning after 2025. Both
+build-P runs (2026-07-31 and 2026-10-22), the driver, `reform.json` and
+PolicyEngine policy 85587 priced a **$0** threshold. STAT-2 recorded the
+difference and called it economically identical. It is not: every family whose
+phase-in binds gets $0.15 less under $1 ($0.60 against $0.45 at $4 of
+earnings). The aggregate gap is between zero and $0.15 per such family, so the
+2026 figure (−$1,826.05M, about $1.05M from the −$1.83B rounding edge) cannot be
+shown unchanged by bound alone, and the bound says nothing about the poverty or
+people-gaining figures. Certification was never the issue: the runs are the
+certified stack. The reform is.
+
+*Fixed (#392):*
+1. **The row is held.** It carries `publication_hold: "reform_mismatch"`; both
+   gates withhold any non-null hold, and the card shows a "publication hold"
+   chip and the fixed reason "The modeled reform is not the bill's text."
+2. **The hold is enforced, not typed.** `STATUTE` in `attach_compute.py` holds
+   each provision's reform as its text encodes it. A row that would publish
+   must price exactly that reform; a held row must not; any other hold value is
+   refused. A provision with no `STATUTE` entry publishes nothing.
+3. **The driver prices the bill.** `modal_economy.py` now runs $1 and writes
+   `buildP-statutory-*.json`, never over the archived proxy artifacts.
+4. **The certified stack is installable again.** PyPI no longer serves
+   `policyengine-us==1.764.6` and no tag names it; the image and
+   `requirements-tax.txt` install commit `92e6052d`, whose `pyproject.toml`
+   declares 1.764.6. Its dependencies are unpinned, so each driver entrypoint
+   re-runs the archived $0 run in the same batch and records nothing unless it
+   equals `buildP-economy-2026.json` exactly.
+
+**Still not verified:** no $1 run exists yet. The held figures stay withheld
+until one reproduces the archive and replaces the row.
+`_assert_results.json` is the 2026-07-31 output and keeps STAT-2's old wording.
 
 ## 9. Verdict
 

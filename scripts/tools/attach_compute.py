@@ -26,6 +26,12 @@ first. A row whose certification is not certified may still attach without
 grounding (the page lists it with a reason and withholds every figure —
 POLICYENGINE.md §0.2), but a row that claims `certified: true` without
 grounded, consistent provenance is refused.
+
+Certification does not make a row publishable for its bill: the run must also
+price the bill's own reform, registered in STATUTE. A row that priced a proxy
+carries `publication_hold: "reform_mismatch"` and the page withholds it; a
+publishable row whose reform is not the statute's, a hold on a row that does
+price the statute, and any other hold value are refused.
 """
 
 from __future__ import annotations
@@ -44,7 +50,9 @@ BILLS_DIR = Path(__file__).resolve().parents[2] / "bills"
 # reproduced exactly, could not prove either) — full artifacts in
 # bills/stronger-start-working-families-act/. `certification` is copied verbatim
 # from compute-row-2026.json (pe.compute_block output); the drift guard below
-# refuses any other value.
+# refuses any other value. Both runs priced a $0 threshold where S.3596 sets $1
+# (see STATUTE), so the row is held and the page withholds its figures until a
+# run of the bill's own reform replaces it.
 ROWS: dict[tuple[str, int], list[dict]] = {
     ("s3596-119", 0): [
         {
@@ -80,6 +88,7 @@ ROWS: dict[tuple[str, int], list[dict]] = {
             "year": 2026,
             "region": "us",
             "status": "ok",
+            "publication_hold": "reform_mismatch",
             "budgetary_impact": -1826050568.80,
             "ten_year_budgetary_impact": -17069142980.93,
             "ten_year_window": "2026-2035",
@@ -122,6 +131,22 @@ GROUNDING: dict[tuple[str, int], list[dict[str, Path]]] = {
 }
 
 
+# The reform each provision's bill text encodes, as PolicyEngine parameters. A
+# row publishes only if its reform IS this reform. A row that priced something
+# else in its place (a proxy) must carry publication_hold "reform_mismatch",
+# which withholds its figures (POLICYENGINE.md §0.2), and a provision with no
+# entry here publishes nothing.
+#   S.3596 §2: strikes "$3,000" in IRC §24(d)(1)(B)(i) and inserts "$1", and
+#   strikes the §24(h)(6) override that sets $2,500, for taxable years
+#   beginning after 2025, so the refundable phase-in threshold is $1, not $0.
+STATUTE: dict[tuple[str, int], dict] = {
+    ("s3596-119", 0): {
+        "gov.irs.credits.ctc.refundable.phase_in.threshold": {"2026-01-01.2100-12-31": 1},
+    },
+}
+PUBLICATION_HOLDS = ("reform_mismatch",)
+
+
 def publishable_compute_row(row: dict) -> bool:
     """POLICYENGINE.md §0.2 gate: may a page publish this row's figures? Python
     mirror of site/src/lib/compute-publishability.ts (isPublishableCompute); both
@@ -129,7 +154,17 @@ def publishable_compute_row(row: dict) -> bool:
     the certification must be certified AND agree with the row it certifies.
     Every provenance field it compares must be a JSON string: numbers and
     booleans compare and format differently in Python and JavaScript (1.0 vs 1,
-    True == 1), so admitting them would let the two gates disagree."""
+    True == 1), so admitting them would let the two gates disagree. Any
+    non-null `publication_hold` withholds: certification says the run is the
+    certified model on its build, not that its reform is the bill's text."""
+    if row.get("publication_hold") is not None:
+        return False
+    return _certification_consistent(row)
+
+
+def _certification_consistent(row: dict) -> bool:
+    """The certification is certified and agrees with the row it certifies.
+    A held row may be consistent; it still does not publish."""
     c = row.get("certification")
     if not isinstance(c, dict) or c.get("certified") is not True:
         return False
@@ -311,6 +346,7 @@ SWEEP_YEAR_FIELDS = {
 ROW_FROM_ECONOMY = ("budgetary_impact", "poverty_child_pct_change", "beneficiaries_share")
 ROW_FROM_SWEEP = ("ten_year_budgetary_impact", "ten_year_window")
 ROW_PROSE = ("result_summary", "note", "source")  # shown as written; not machine-checked
+ROW_POLICY = ("publication_hold",)  # checked against STATUTE by _reform_is_the_bill
 ROW_IDENTITY = ("model", "dataset", "pe_us_version", "pe_core_version", "param_source", "engine",
                 "reform", "year", "region", "status", "certification")  # must equal the compute row
 
@@ -348,7 +384,7 @@ def _verify_row(label: str, row: dict, ground: dict[str, Path]) -> list[str]:
 
     # 1. The compute-row artifact: pe.compute_block's own output for the run.
     block = json.loads(block_path.read_text(encoding="utf-8"))
-    checked_elsewhere = set(ROW_FROM_ECONOMY) | set(ROW_FROM_SWEEP) | set(ROW_PROSE)
+    checked_elsewhere = set(ROW_FROM_ECONOMY) | set(ROW_FROM_SWEEP) | set(ROW_PROSE) | set(ROW_POLICY)
     for key in ROW_IDENTITY:
         _drift(key, row.get(key), block.get(key))
     for key in row:
@@ -436,9 +472,11 @@ def _verify_row(label: str, row: dict, ground: dict[str, Path]) -> list[str]:
 def _verify_against_artifacts(slug: str, provision_index: int, rows: list[dict]) -> None:
     """Verify EVERY row. A row that claims certification must be grounded by its
     run's artifacts and match them; an ungrounded uncertified row may attach
-    (its page withholds every figure) and is reported as unverified."""
+    (its page withholds every figure) and is reported as unverified. Every row,
+    grounded or not, must price the bill's own reform or be held for it."""
     for i, row in enumerate(rows):
         label = f"{slug}[{provision_index}] row {i}"
+        _reform_is_the_bill(label, STATUTE.get((slug, provision_index)), row)
         ground = _grounding_for(slug, provision_index, row)
         if ground is None:
             if _claims_certification(row):
@@ -450,6 +488,25 @@ def _verify_against_artifacts(slug: str, provision_index: int, rows: list[dict])
             continue
         verified = _verify_row(label, row, ground)
         print(f"{label} verified against run artifacts: {', '.join(verified) or 'provenance only'}")
+
+
+def _reform_is_the_bill(label: str, statute: dict | None, row: dict) -> None:
+    """A row may publish only a run of the bill's own reform. A proxy must carry
+    publication_hold "reform_mismatch"; a hold that names no real mismatch is
+    refused, so a stale hold cannot outlive the run that fixed it."""
+    hold = row.get("publication_hold")
+    _require(hold is None or (isinstance(hold, str) and hold in PUBLICATION_HOLDS),
+             f"{label} publication_hold {hold!r} is not one of {list(PUBLICATION_HOLDS)}")
+    encodes = statute is not None and _json_same(row.get("reform"), statute)
+    if hold == "reform_mismatch":
+        _require(not encodes, f"{label} is held for a reform mismatch, but its reform is the "
+                 "bill's text — drop the hold")
+    elif publishable_compute_row(row):
+        _require(statute is not None, f"{label} would publish, but no statutory reform is "
+                 "registered for its provision — add it to STATUTE or hold the row")
+        _require(encodes, f"{label} would publish reform {json.dumps(row.get('reform'), sort_keys=True)}"
+                 f", not the bill's {json.dumps(statute, sort_keys=True)} — hold it with "
+                 "publication_hold: reform_mismatch")
 
 
 def _row_key(row: dict) -> tuple:
@@ -464,10 +521,13 @@ def _row_key(row: dict) -> tuple:
 def _check_certification_claims(rows: list[dict]) -> None:
     for row in rows:
         cert = row.get("certification")
-        if isinstance(cert, dict) and cert.get("certified") is True and not publishable_compute_row(row):
+        if isinstance(cert, dict) and cert.get("certified") is True and not _certification_consistent(row):
             raise SystemExit("REFUSED: row claims certified: true but its certification does not "
                              f"match its provenance: {json.dumps(cert, sort_keys=True)}")
-        if not publishable_compute_row(row):
+        if row.get("publication_hold") is not None:
+            print(f"note: attaching a row on publication hold ({row.get('publication_hold')!r}) — "
+                  "the page withholds its figures (POLICYENGINE.md §0.2)", file=sys.stderr)
+        elif not publishable_compute_row(row):
             print("note: attaching an UNCERTIFIED row — the page withholds its figures "
                   "(POLICYENGINE.md §0.2)", file=sys.stderr)
 

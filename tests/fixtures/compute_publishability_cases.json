@@ -1073,6 +1073,120 @@
         "beneficiaries_share": 0.0648,
         "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr."
       }
+    },
+    {
+      "name": "certified at exact runtime but held: the run priced a proxy, not the bill (S.3596, 2026-12)",
+      "publishable": false,
+      "row": {
+        "model": "policyengine-us",
+        "reform": {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": 0
+          }
+        },
+        "result_summary": "FIGURE-SUMMARY decile 1 averages +$32/yr",
+        "engine": "modal",
+        "pe_us_version": "1.764.6",
+        "pe_core_version": "3.26.11",
+        "dataset": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+        "param_source": "policyengine-us@1.764.6",
+        "certification": {
+          "build": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+          "certified_model_version": "1.764.6",
+          "running_model_version": "1.764.6",
+          "certified_core_version": "3.26.11",
+          "running_core_version": "3.26.11",
+          "validated_against": "policyengine-us@1.764.6",
+          "certified": true,
+          "warning": null
+        },
+        "year": 2026,
+        "region": "us",
+        "status": "ok",
+        "budgetary_impact": -1826050568.8,
+        "ten_year_budgetary_impact": -17069142980.93,
+        "ten_year_window": "2026-2035",
+        "poverty_child_pct_change": -0.0115527,
+        "beneficiaries_share": 0.0648,
+        "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr.",
+        "publication_hold": "reform_mismatch"
+      }
+    },
+    {
+      "name": "a hold value the gates do not know still withholds",
+      "publishable": false,
+      "row": {
+        "model": "policyengine-us",
+        "reform": {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": 0
+          }
+        },
+        "result_summary": "FIGURE-SUMMARY decile 1 averages +$32/yr",
+        "engine": "modal",
+        "pe_us_version": "1.764.6",
+        "pe_core_version": "3.26.11",
+        "dataset": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+        "param_source": "policyengine-us@1.764.6",
+        "certification": {
+          "build": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+          "certified_model_version": "1.764.6",
+          "running_model_version": "1.764.6",
+          "certified_core_version": "3.26.11",
+          "running_core_version": "3.26.11",
+          "validated_against": "policyengine-us@1.764.6",
+          "certified": true,
+          "warning": null
+        },
+        "year": 2026,
+        "region": "us",
+        "status": "ok",
+        "budgetary_impact": -1826050568.8,
+        "ten_year_budgetary_impact": -17069142980.93,
+        "ten_year_window": "2026-2035",
+        "poverty_child_pct_change": -0.0115527,
+        "beneficiaries_share": 0.0648,
+        "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr.",
+        "publication_hold": "under review"
+      }
+    },
+    {
+      "name": "a null hold is no hold",
+      "publishable": true,
+      "row": {
+        "model": "policyengine-us",
+        "reform": {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": 0
+          }
+        },
+        "result_summary": "FIGURE-SUMMARY decile 1 averages +$32/yr",
+        "engine": "modal",
+        "pe_us_version": "1.764.6",
+        "pe_core_version": "3.26.11",
+        "dataset": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+        "param_source": "policyengine-us@1.764.6",
+        "certification": {
+          "build": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+          "certified_model_version": "1.764.6",
+          "running_model_version": "1.764.6",
+          "certified_core_version": "3.26.11",
+          "running_core_version": "3.26.11",
+          "validated_against": "policyengine-us@1.764.6",
+          "certified": true,
+          "warning": null
+        },
+        "year": 2026,
+        "region": "us",
+        "status": "ok",
+        "budgetary_impact": -1826050568.8,
+        "ten_year_budgetary_impact": -17069142980.93,
+        "ten_year_window": "2026-2035",
+        "poverty_child_pct_change": -0.0115527,
+        "beneficiaries_share": 0.0648,
+        "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr.",
+        "publication_hold": null
+      }
     }
   ],
   "type_grid": {
@@ -1106,6 +1220,23 @@
       {
         "version": "1.764.6"
       }
+    ]
+  },
+  "hold_grid": {
+    "_comment": "Any non-null publication_hold withholds in both gates, whatever its type; null (or absent) does not. Applied to the base case (cases[0]).",
+    "withholding": [
+      "reform_mismatch",
+      "",
+      "other",
+      0,
+      1,
+      false,
+      true,
+      [],
+      {},
+      [
+        "reform_mismatch"
+      ]
     ]
   }
 }

@@ -122,6 +122,21 @@ gates require every provenance field they compare to be a JSON string, since
 numbers and booleans compare and format differently in Python and JavaScript;
 a shared grid of non-string values pins that.
 
+**Certified is not the bill.** Certification says the run is the certified model
+on its build. It does not say the run priced the bill. A row whose reform is not
+the bill's text (a proxy) carries `publication_hold: "reform_mismatch"`, and
+both gates withhold any row with a non-null hold. Its card shows a "publication
+hold" chip and the reason "The modeled reform is not the bill's text."; no
+figure shows. `attach_compute.py` decides the hold, not a hand: `STATUTE` holds
+each provision's reform as the bill text encodes it. A row that would publish
+must price exactly that reform, a held row must not, and no other hold value
+attaches. S.3596 is the case that set this rule. §2 sets the refundable
+phase-in threshold to $1, and both archived build-P runs priced $0. The two are
+not equivalent: for every family whose phase-in binds, the credit is $0.15
+lower under $1 ($0.60 against $0.45 at $4 of earnings, which a whole-dollar
+return rounds to $1 against $0). So the row is held until a run of the bill's
+own reform replaces it.
+
 **In the record.** Certification is never typed by hand: `attach_compute.py`
 checks every submitted row. A row that claims `certified: true` must be
 grounded: `GROUNDING` names its run's economy, compute-row and (for a ten-year
@@ -164,7 +179,8 @@ and child-poverty figures for years other than the row's; the compute-row
 artifact's policy ids, caveat, provision title and summary; and the row's
 prose. The Modal driver also refuses to record a container result for another
 reform, year or build, or one whose validation reported problems. The tests
-require every committed row to be a registered, verified one.
+require every committed row to be a registered, verified one, and every row
+to price its `STATUTE` reform or carry the hold.
 
 ## 0.3 Where the national microsim runs — Modal, not a laptop
 
@@ -185,6 +201,17 @@ on Windows or the CLI's `✓` crashes cp1252). Ten-year sweep:
 parallel; the sweep refuses unless every container measured the same stack, and
 records its own certification.
 
+PyPI no longer serves `policyengine-us==1.764.6`, and no git tag names it
+(checked 2026-12-13). Commit `92e6052d` of PolicyEngine/policyengine-us
+declares that version, so the image and `requirements-tax.txt` install it from
+GitHub's archive of that commit. Its dependencies are not pinned, so an image
+built today can differ from the one behind the archived runs. Each entrypoint
+therefore re-runs the archived 2026 run in the same batch and records nothing
+unless the result equals `buildP-economy-2026.json` exactly, field by field and
+type by type. The driver prices S.3596 as written ($1) and writes
+`buildP-statutory-*.json` and `compute-row-statutory-2026.json`, never over the
+archived proxy artifacts.
+
 Capture rules for compute drivers (each violated once on 2026-07-31; both
 failures were recoverable only because results print before any file write):
 - capture FULL stdout to a file — never pipe the driver through
@@ -202,10 +229,14 @@ failures were recoverable only because results print before any file write):
 A reform is a flat map of **parameter path → {date-range → value}**:
 
 ```json
-{ "gov.irs.credits.ctc.refundable.phase_in.threshold": { "2026-01-01.2100-12-31": 0 } }
+{ "gov.irs.credits.ctc.refundable.phase_in.threshold": { "2026-01-01.2100-12-31": 1 } }
 ```
 
 Rules:
+- **Encode the bill's text, not a value that seems economically the same.**
+  S.3596 sets a $1 threshold; a $0 encoding is a different reform (§0.2,
+  "Certified is not the bill"). Register the encoding in `STATUTE`
+  (`scripts/tools/attach_compute.py`); a row that prices anything else is held.
 - **Parameter paths are not free text.** Every path must exist in
   `policyengine-us`. Find it — do not guess — with:
   ```bash

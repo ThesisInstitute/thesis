@@ -202,6 +202,18 @@ def test_gate_requires_string_provenance():
         assert attach.publishable_compute_row(row) is False, label
 
 
+def test_gate_withholds_on_any_non_null_hold():
+    # The site suite walks the same values.
+    for hold in FIXTURE_DATA["hold_grid"]["withholding"]:
+        row = copy.deepcopy(CASES[0]["row"])
+        row["publication_hold"] = copy.deepcopy(hold)
+        assert attach.publishable_compute_row(row) is False, hold
+        assert attach._certification_consistent(row), hold  # the hold, not the certification
+    row = copy.deepcopy(CASES[0]["row"])
+    row["publication_hold"] = None
+    assert attach.publishable_compute_row(row) is True
+
+
 def test_gate_withholds_every_non_ok_status(monkeypatch):
     monkeypatch.setattr(pe, "certified_stack", lambda build=None:
                         {"policyengine-us": "1.764.6", "policyengine-core": "3.26.11"})
@@ -243,9 +255,18 @@ def test_registry_rows_verify_against_their_run_artifacts(key):
     attach._verify_against_artifacts(key[0], key[1], rows)
 
 
-def test_s3596_row_is_publishable_at_exact_runtime():
+def test_s3596_row_is_certified_at_exact_runtime_and_held_for_the_bills_text():
+    # S.3596 §2 sets the threshold to $1; both archived runs priced $0. Every
+    # family whose phase-in binds gets $0.15 less under $1 ($0.60 against $0.45
+    # at $4 of earnings), so the proxy is not the bill and may not publish.
     (row,) = attach.ROWS[("s3596-119", 0)]
-    assert attach.publishable_compute_row(row)
+    assert row["publication_hold"] == "reform_mismatch"
+    assert not attach.publishable_compute_row(row)
+    assert attach._certification_consistent(row)
+    statute = attach.STATUTE[("s3596-119", 0)]
+    param = "gov.irs.credits.ctc.refundable.phase_in.threshold"
+    assert statute == {param: {"2026-01-01.2100-12-31": 1}}
+    assert row["reform"] == {param: {"2026-01-01.2100-12-31": 0}}
     cert = row["certification"]
     assert cert["running_model_version"] == cert["certified_model_version"] == "1.764.6"
     assert cert["running_core_version"] == cert["certified_core_version"] == "3.26.11"
@@ -309,7 +330,7 @@ def test_every_submitted_row_is_verified(second):
     # Sol review r1, finding 2: only rows[0] was checked.
     rows = [copy.deepcopy(row) for row in attach.ROWS[("s3596-119", 0)] * 2]
     second(rows[1])
-    assert attach.publishable_compute_row(rows[0])
+    assert attach._certification_consistent(rows[0])
     attach._verify_against_artifacts("s3596-119", 0, rows[:1])  # the first row alone is fine
     with pytest.raises(SystemExit):
         attach._check_certification_claims(rows)
@@ -669,6 +690,82 @@ def test_uncertified_rows_may_attach_and_are_withheld(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
+# the bill's text: certification is not enough; the run must price the bill   #
+# (Codex twin 2026-12-12 and cloud review 2026-11-30: S.3596 sets $1, the       #
+# certified runs priced $0)                                                    #
+# --------------------------------------------------------------------------- #
+STATUTE = attach.STATUTE[KEY]
+
+
+def _statutory_row(hold=None):
+    row = copy.deepcopy(attach.ROWS[KEY][0])
+    row["reform"] = copy.deepcopy(STATUTE)
+    row["publication_hold"] = hold
+    return row
+
+
+def test_a_proxy_row_without_its_hold_is_refused():
+    rows = _mutated(lambda r: r.pop("publication_hold"))
+    assert attach.publishable_compute_row(rows[0])  # it would publish the proxy
+    with pytest.raises(SystemExit, match=r"would publish reform .* not the bill's"):
+        attach._verify_against_artifacts(*KEY, rows)
+    with pytest.raises(SystemExit, match=r"would publish reform .* not the bill's"):
+        attach._verify_against_artifacts(*KEY, _mutated(lambda r: r.__setitem__("publication_hold", None)))
+
+
+@pytest.mark.parametrize("hold", ["under review", "", 1, True, ["reform_mismatch"]])
+def test_an_unknown_hold_is_refused(hold):
+    rows = _mutated(lambda r: r.__setitem__("publication_hold", hold))
+    with pytest.raises(SystemExit, match="is not one of"):
+        attach._verify_against_artifacts(*KEY, rows)
+
+
+def test_a_hold_on_the_bills_own_reform_is_refused():
+    with pytest.raises(SystemExit, match="drop the hold"):
+        attach._reform_is_the_bill("row", STATUTE, _statutory_row("reform_mismatch"))
+
+
+def test_the_bills_own_reform_may_publish_and_a_proxy_may_not():
+    attach._reform_is_the_bill("row", STATUTE, _statutory_row())
+    for reform in ({}, {"gov.irs.credits.ctc.refundable.phase_in.threshold":
+                        {"2026-01-01.2100-12-31": 1.5}},
+                   {"gov.irs.credits.ctc.refundable.phase_in.threshold":
+                        {"2027-01-01.2100-12-31": 1}}):
+        row = _statutory_row()
+        row["reform"] = reform
+        with pytest.raises(SystemExit, match="not the bill's"):
+            attach._reform_is_the_bill("row", STATUTE, row)
+
+
+def test_a_publishable_row_needs_a_registered_statute():
+    with pytest.raises(SystemExit, match="no statutory reform is registered"):
+        attach._reform_is_the_bill("row", None, _statutory_row())
+    attach._reform_is_the_bill("row", None, _statutory_row("reform_mismatch"))  # held: may attach
+
+
+def test_held_rows_attach_and_are_withheld(tmp_path, monkeypatch, capsys):
+    bills = tmp_path / "bills"
+    bills.mkdir()
+    (bills / "x.json").write_text(json.dumps({"provisions": [{"title": "s"}]}))
+    monkeypatch.setattr(attach, "BILLS_DIR", bills)
+    row = copy.deepcopy(CASES[0]["row"])
+    row["publication_hold"] = "reform_mismatch"
+    # A hold excuses nothing: a held row that claims certification must still be grounded.
+    with pytest.raises(SystemExit, match="no run artifacts ground it"):
+        attach.attach("x", 0, [row])
+    row["certification"]["certified"] = False
+    row["certification"]["warning"] = "UNCERTIFIED PAIRING: test"
+    attach.attach("x", 0, [row])
+    stored = json.loads((bills / "x.json").read_text())["provisions"][0]["compute"]
+    assert stored == [row] and not attach.publishable_compute_row(stored[0])
+    assert "publication hold" in capsys.readouterr().err
+    certified = copy.deepcopy(CASES[0]["row"])
+    certified["publication_hold"] = None
+    with pytest.raises(SystemExit, match="no statutory reform is registered"):
+        attach.attach("x", 0, [certified])
+
+
+# --------------------------------------------------------------------------- #
 # the driver: measured in-container, never the pin constants                   #
 # --------------------------------------------------------------------------- #
 DRIVER = ast.parse((ROOT / "scripts" / "tools" / "modal_economy.py").read_text(encoding="utf-8"))
@@ -759,12 +856,24 @@ def test_entrypoints_record_only_measured_results():
         assert calls and all(len(c.args) == 3 for c in calls), name
 
 
+_DRIVER_CONSTANTS = {"BUILD_P", "STRONGER_START", "ARCHIVED_PROXY", "ARCHIVED_ECONOMY",
+                     "STATUTORY_ECONOMY", "STATUTORY_ROW"}
+
+
+def _driver_constant(name):
+    (node,) = [n for n in DRIVER.body if isinstance(n, ast.Assign)
+               and any(getattr(t, "id", None) == name for t in n.targets)]
+    return ast.literal_eval(node.value)
+
+
 def _driver(*names, **namespace):
-    """Run the driver's own local functions (and its BUILD_P constant) without
-    Modal: the decorators are dropped, the rest is the file's code."""
+    """Run the driver's own local functions (and its plain constants, unless the
+    test supplies them) without Modal: the decorators are dropped, the rest is
+    the file's code."""
+    consts = _DRIVER_CONSTANTS - set(namespace)
     wanted = [copy.deepcopy(n) for n in DRIVER.body
               if (isinstance(n, ast.FunctionDef) and n.name in names)
-              or (isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "BUILD_P" for t in n.targets))]
+              or (isinstance(n, ast.Assign) and any(getattr(t, "id", None) in consts for t in n.targets))]
     for node in wanted:
         if isinstance(node, ast.FunctionDef):
             node.decorator_list = []
@@ -814,14 +923,93 @@ def test_sweep_refuses_a_container_result_for_another_reform(monkeypatch, tmp_pa
         out[1]["reform"] = reform_for_2027
         return out
 
+    (tmp_path / _driver_constant("ARCHIVED_ECONOMY")).write_text(json.dumps(econ), encoding="utf-8")
     for reform_2027, refuses in ((REFORM, False), ({"gov.x": {"2026-01-01.2100-12-31": 1}}, True)):
-        responses = results(reform_2027)
-        ns = _driver("_measured", "sweep", _wrapper=lambda: pe, _preflight=lambda *a: None,
-                     _out_dir=lambda: tmp_path, economy=SimpleNamespace(map=lambda *a: iter(responses)),
+        responses = [copy.deepcopy(econ)] + results(reform_2027)  # the archive re-run first
+        ns = _driver("_measured", "_reproduces_archive", "sweep", _wrapper=lambda: pe,
+                     _preflight=lambda *a: None, _out_dir=lambda: tmp_path,
+                     economy=SimpleNamespace(map=lambda *a: iter(responses)),
                      STRONGER_START=REFORM, print=lambda *a, **k: None)
         if refuses:
             with pytest.raises(SystemExit, match="not the requested"):
                 ns["sweep"]()
         else:
             ns["sweep"]()
-            assert (tmp_path / "buildP-sweep-2026-2035.json").exists()
+            assert (tmp_path / "buildP-statutory-sweep-2026-2035.json").exists()
+
+
+# --------------------------------------------------------------------------- #
+# the driver prices the bill as written, and records nothing from an image    #
+# that does not reproduce the archived run (1.764.6 is built from its source  #
+# commit with unpinned dependencies; PyPI no longer serves it)                #
+# --------------------------------------------------------------------------- #
+def test_driver_prices_the_bills_text_and_keeps_the_archived_proxy_apart():
+    assert _driver_constant("STRONGER_START") == attach.STATUTE[KEY]
+    (row,) = attach.ROWS[KEY]
+    assert _driver_constant("ARCHIVED_PROXY") == row["reform"] != attach.STATUTE[KEY]
+    (ground,) = attach.GROUNDING[KEY]
+    assert _driver_constant("ARCHIVED_ECONOMY") == ground["economy"].name
+    archived = {p.name for p in ground.values()}
+    outputs = {_driver_constant("STATUTORY_ECONOMY"), _driver_constant("STATUTORY_ROW"),
+               "buildP-statutory-sweep-2026-2035.json"}
+    assert not outputs & archived
+    def rendered(node):  # an f-string filename, with the sweep's default window
+        if isinstance(node, ast.Constant):
+            return node.value if isinstance(node.value, str) else ""
+        return "".join(v.value if isinstance(v, ast.Constant)
+                       else {"start": "2026", "end": "2035"}.get(getattr(v.value, "id", None), "?")
+                       for v in node.values)
+
+    written = {rendered(n) for fn in ("main", "sweep") for n in ast.walk(_function(fn))
+               if isinstance(n, (ast.Constant, ast.JoinedStr))}
+    assert "buildP-statutory-sweep-2026-2035.json" in written
+    assert not written & archived, written & archived
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r["budget"].__setitem__("budgetary_impact", r["budget"]["budgetary_impact"] + 0.01),
+    lambda r: r["poverty"]["child"].__setitem__("pct_change", r["poverty"]["child"]["pct_change"] * (1 + 1e-15)),
+    lambda r: r.__setitem__("year", float(r["year"])),
+    lambda r: r.__setitem__("pe_us_version", "1.764.7"),
+    lambda r: r.__setitem__("extra", None),
+    lambda r: r.pop("inequality"),
+    lambda r: r["validation"].__setitem__("checked_existence", 1),
+], ids=["cent", "ulp", "int-to-float", "version", "added-field", "dropped-field", "bool-to-int"])
+def test_an_image_that_does_not_reproduce_the_archive_records_nothing(tmp_path, change):
+    from types import SimpleNamespace
+
+    econ = _committed_economy()
+    (tmp_path / _driver_constant("ARCHIVED_ECONOMY")).write_text(json.dumps(econ), encoding="utf-8")
+    statutory = copy.deepcopy(econ)
+    statutory["reform"] = attach.STATUTE[KEY]
+    recorded = []
+
+    def run(proxy):
+        ns = _driver("_reproduces_archive", "main", _wrapper=lambda: pe, _preflight=lambda *a: None,
+                     _out_dir=lambda: tmp_path, print=lambda *a, **k: None,
+                     economy=SimpleNamespace(map=lambda *a: iter([proxy, copy.deepcopy(statutory)])),
+                     _record=lambda _pe, result, _p, reform, year: recorded.append((reform, year)) or {})
+        ns["main"]()
+
+    bad = copy.deepcopy(econ)
+    change(bad)
+    with pytest.raises(SystemExit, match="does not reproduce the archived run"):
+        run(bad)
+    assert recorded == [] and sorted(p.name for p in tmp_path.iterdir()) == ["buildP-economy-2026.json"]
+    run(copy.deepcopy(econ))
+    assert recorded == [(attach.STATUTE[KEY], 2026)]
+    assert (tmp_path / "buildP-statutory-economy-2026.json").exists()
+    assert (tmp_path / "compute-row-statutory-2026.json").exists()
+
+    # The sweep repeats the archived run in its own batch and records nothing either.
+    years = []
+    for year in range(2026, 2036):
+        entry = copy.deepcopy(statutory)
+        entry["year"] = year
+        years.append(entry)
+    ns = _driver("_measured", "_reproduces_archive", "sweep", _wrapper=lambda: pe,
+                 _preflight=lambda *a: None, _out_dir=lambda: tmp_path, print=lambda *a, **k: None,
+                 economy=SimpleNamespace(map=lambda *a: iter([copy.deepcopy(bad)] + years)))
+    with pytest.raises(SystemExit, match="does not reproduce the archived run"):
+        ns["sweep"]()
+    assert not (tmp_path / "buildP-statutory-sweep-2026-2035.json").exists()

@@ -103,7 +103,7 @@ try:
           baseline_val == 2500, f"param('2026-01-01') = {baseline_val}")
 except Exception as e:
     check("STAT-1", "PE baseline threshold is $2,500", False, f"error: {e}")
-check("STAT-2", "reform dict encodes threshold=0; statute says $1 (recorded, economically identical)",
+check("STAT-2", "reform dict encodes threshold=0; statute says $1: a proxy, so its rows are held (audit 8b)",
       REFORM[PARAM]["2026-01-01.2100-12-31"] == 0,
       "bill S.3596 sec.2: strike '$3,000'->'$1' and remove sec.24(h)(6) $2,500 => $1; PE policy 85587 & reform.json use 0")
 

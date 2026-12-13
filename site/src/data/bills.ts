@@ -99,6 +99,12 @@ export interface BillCompute {
   dataset?: string;
   param_source?: string;
   certification?: BillComputeCertification;
+  /**
+   * Set when the run priced something other than the bill's text (a proxy
+   * reform); any non-null value withholds every figure. attach_compute.py
+   * requires it exactly when the reform differs from its STATUTE entry.
+   */
+  publication_hold?: "reform_mismatch" | null;
   year?: number;
   region?: string;
   status?: string;

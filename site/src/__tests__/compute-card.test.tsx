@@ -25,6 +25,8 @@ const grid = fixture.type_grid as unknown as {
   values: unknown[];
 };
 
+const holds = fixture.hold_grid.withholding as unknown[];
+
 const FIGURE_TEXT = ["−$1.83B", "−$17.1B", "Child poverty", "People gaining", "FIGURE-SUMMARY", "FIGURE-NOTE"];
 
 describe("compute publication gate", () => {
@@ -49,7 +51,8 @@ describe("compute publication gate", () => {
         // the fixture, not for arbitrary metadata).
         for (const figure of FIGURE_TEXT) expect(text).not.toContain(figure);
         expect(text).not.toContain("$");
-        expect(text).toContain("uncertified pairing");
+        expect(text).toContain(c.row.publication_hold != null ? "publication hold" : "uncertified pairing");
+        expect(text).not.toContain(c.row.publication_hold != null ? "uncertified pairing" : "publication hold");
         expect(text).toContain("Figures withheld");
         // Provenance still shows: the run is listed, never silently dropped.
         expect(text).toContain("Reform parameters");
@@ -69,10 +72,17 @@ describe("compute publication gate", () => {
     "The core version that ran is not the one the data build certifies.",
     "The reform was not validated against the model that ran.",
     "This run is not certified for its data build.",
+    "The modeled reform is not the bill's text.",
+    "This run is on a publication hold.",
   ]);
 
   it("gives a withheld card one of the fixed reasons, never the record's text", () => {
     const withheld = [...cases.filter((c) => !c.publishable).map((c) => c.row)];
+    for (const hold of holds) {
+      const row = structuredClone(cases[0].row) as unknown as Record<string, unknown>;
+      row.publication_hold = structuredClone(hold);
+      withheld.push(row as unknown as BillCompute);
+    }
     for (const value of grid.values) {
       for (const field of grid.certification_fields) {
         const row = structuredClone(cases[0].row);
@@ -148,6 +158,36 @@ describe("compute publication gate", () => {
     }
     expect(checked).toBe(grid.values.length * (grid.row_fields.length + grid.certification_fields.length));
   });
+
+  // The Python gate walks the same values (tests/test_compute_publication_gate.py).
+  it("withholds on any non-null hold, whatever its type", () => {
+    for (const hold of holds) {
+      const row = structuredClone(cases[0].row) as unknown as Record<string, unknown>;
+      row.publication_hold = structuredClone(hold);
+      expect(isPublishableCompute(row as unknown as BillCompute), JSON.stringify(hold)).toBe(false);
+    }
+    const row = structuredClone(cases[0].row);
+    row.publication_hold = null;
+    expect(isPublishableCompute(row)).toBe(true);
+  });
+
+  // Codex cloud review 2026-11-30, P2: a certified row with no single-year
+  // figure lost its whole stats grid, ten-year figure included.
+  it("shows every certified stat the row has, with or without a single-year figure", () => {
+    const row = structuredClone(cases[0].row);
+    delete row.budgetary_impact;
+    const { container, unmount } = render(<ComputeCard row={row} />);
+    const text = container.textContent ?? "";
+    for (const figure of ["−$17.1B", "Child poverty", "People gaining"]) expect(text).toContain(figure);
+    expect(text).not.toContain("−$1.83B");
+    unmount();
+    const noYear = structuredClone(cases[0].row);
+    delete noYear.year;
+    const second = render(<ComputeCard row={noYear} />);
+    expect(second.container.textContent).toContain("−$17.1B");
+    expect(second.container.textContent).not.toContain("−$1.83B");
+    second.unmount();
+  });
 });
 
 describe("published bill compute rows", () => {
@@ -160,17 +200,28 @@ describe("published bill compute rows", () => {
   it("never claim a certification their provenance contradicts", () => {
     for (const { row } of rows) {
       if (row.certification?.certified === true) {
-        expect(isPublishableCompute(row)).toBe(true);
+        // A hold withholds a certified row; the certification itself must still agree.
+        expect(isPublishableCompute({ ...row, publication_hold: null })).toBe(true);
       }
     }
   });
 
-  it("S.3596 publishes its figure only as a certified, exact-runtime pairing", () => {
+  // S.3596 §2 sets a $1 threshold; both archived runs priced $0, a proxy.
+  it("S.3596 withholds its proxy figures: certified at exact runtime, held for the bill's text", () => {
     const s3596 = rows.filter((r) => r.slug === "s3596-119");
     expect(s3596).toHaveLength(1);
     const { row } = s3596[0];
-    expect(isPublishableCompute(row)).toBe(true);
+    expect(row.publication_hold).toBe("reform_mismatch");
+    expect(isPublishableCompute(row)).toBe(false);
+    expect(withheldReason(row)).toBe("The modeled reform is not the bill's text.");
     expect(row.certification?.validated_against).toBe(`policyengine-us@${row.pe_us_version}`);
     expect(JSON.stringify(row)).not.toContain("claimed-tier");
+    const { container, unmount } = render(<ComputeCard row={row} />);
+    const text = container.textContent ?? "";
+    for (const figure of ["−$1.83B", "−$17.1B", "Child poverty", "People gaining", "decile"]) {
+      expect(text).not.toContain(figure);
+    }
+    expect(text).toContain("publication hold");
+    unmount();
   });
 });

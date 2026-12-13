@@ -14,5 +14,7 @@
 # `uv sync --all-extras`). The API path in scripts/tools/policyengine.py is
 # stdlib-only and needs none of this; this file is only for offline parameter
 # validation and local/household cross-checks on the certified stack.
-policyengine-us==1.764.6
+# PyPI no longer serves 1.764.6 and no tag names it (checked 2026-12-13); this
+# commit's pyproject.toml declares version 1.764.6.
+policyengine-us @ https://github.com/PolicyEngine/policyengine-us/archive/92e6052d3e057c4e03b955d01a7ee4e3c2fb3131.tar.gz
 policyengine-core==3.26.11

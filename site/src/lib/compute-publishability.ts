@@ -14,8 +14,14 @@ import type { BillCompute } from "@/data/bills";
  * True == 1), so admitting them would let the two gates disagree. Mirrors
  * `publishable_compute_row` in scripts/tools/attach_compute.py; both are pinned
  * to tests/fixtures/compute_publishability_cases.json.
+ *
+ * Certification says the run is the certified model on its data build; it
+ * does not say the run prices the bill. A row whose reform is not the bill's
+ * text carries `publication_hold` (attach_compute.py requires it against the
+ * statute registry there), and any non-null hold withholds here.
  */
 export function isPublishableCompute(row: BillCompute): boolean {
+  if (row.publication_hold != null) return false;
   const c = row.certification;
   if (!c || c.certified !== true) return false;
   if (row.status !== "ok") return false;
@@ -45,6 +51,10 @@ function isNonEmptyString(value: unknown): value is string {
  * figure, so none is interpolated; the record keeps its warning for audit.
  */
 export function withheldReason(row: BillCompute): string {
+  if (row.publication_hold === "reform_mismatch") {
+    return "The modeled reform is not the bill's text.";
+  }
+  if (row.publication_hold != null) return "This run is on a publication hold.";
   const c = row.certification;
   if (!c || typeof c !== "object") return "This run carries no certification.";
   if (row.status !== "ok") return "This run did not complete, so it certifies nothing.";

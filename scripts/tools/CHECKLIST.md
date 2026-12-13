@@ -117,9 +117,15 @@ removes the §24(h)(6) override that sets the threshold to **$2,500** (the value
 in effect for 2026, confirmed:
 `CountryTaxBenefitSystem().parameters.gov.irs.credits.ctc.refundable.phase_in.threshold("2026-01-01") == 2500`).
 Net statutory threshold = **$1**. PolicyEngine policy **85587** encodes it as
-**$0**. Economically identical (essentially everyone with a qualifying child and
-earnings clears $1), but a precise audit **records the $1-vs-$0 choice** rather
-than assuming the reform dict equals the bill text.
+**$0**, and so did both archived build-P runs. This list once called the two
+economically identical. They are not: for every family whose phase-in binds, the
+credit is $0.15 lower under $1 ($0.60 against $0.45 at $4 of earnings, which a
+whole-dollar return rounds to $1 against $0). Recording the
+choice was not enough. A row that priced the proxy carries
+`publication_hold: "reform_mismatch"` and its figures are withheld until a run of
+the bill's own reform (registered in `STATUTE` in `attach_compute.py`) replaces it.
+- [ ] the reform dict is the bill's text, registered in `STATUTE`, not a value that
+      seems economically the same
 
 ## Known API traps (encoded in the tool so agents can't hit them)
 
