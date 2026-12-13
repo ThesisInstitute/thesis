@@ -23,10 +23,10 @@ and held the ledger branch red until a curation pull request landed
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import io
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -50,8 +50,8 @@ ARCH = rp.ARCH_CHECKS_GATE
 
 
 class _FakeClock:
-    def __init__(self) -> None:
-        self.now = 0.0
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
 
     def __call__(self) -> float:
         return self.now
@@ -188,96 +188,107 @@ def test_a_failed_read_while_awaiting_arch_checks_never_refuses(monkeypatch) -> 
     assert verdicts[ARCH][0] == "pending" and reads == 2
 
 
-def _issue_api(calls: list, pages: list[list[dict]]):
-    def api(*args: str, input_body=None, **_kwargs) -> str:
-        calls.append((args, input_body))
-        joined = " ".join(args)
-        if "/issues?state=open" in joined:
-            page = int(joined.rsplit("page=", 1)[1])
-            return json.dumps(pages[page - 1] if page <= len(pages) else [])
-        return json.dumps({"number": 99, "html_url": "https://x/99", "id": 1})
+# --- Issue filing shares one deadline -----------------------------------------
 
-    return api
+
+_FILING_START = 10_000.0
+_FILED = "ledger curation filed:"
+_UNCONFIRMED = "ledger curation issue filing unconfirmed:"
+_FAILED = "could not file the ledger curation issue:"
+
+
+def _assert_filing_outcome(out: str, expected: str) -> None:
+    outcomes = [
+        line.lstrip() for line in out.splitlines()
+        if line.lstrip().startswith((_FILED, _UNCONFIRMED, _FAILED))
+    ]
+    assert len(outcomes) == 1 and outcomes[0].startswith(expected), out
+
+
+@dataclasses.dataclass
+class _IssueGh:
+    """In-memory subprocess.run for the real _gh_api. Record the endpoint,
+    timeout and start of every call, including a POST that never answers.
+    Unspecified latencies are zero, None means stalled. Full pages precede
+    a short last page that holds the curation issue if match is true.
+    """
+
+    clock: _FakeClock
+    open_pages: int = 0
+    match: bool = False
+    latencies: list[float | None] = dataclasses.field(default_factory=list)
+    lookup_error: str = ""
+    post_error: str = ""
+    post_response: str = '{"number": 99, "html_url": "https://x/99"}'
+    calls: list[tuple[str, float, float]] = dataclasses.field(
+        default_factory=list, init=False
+    )
+    posts: list[tuple[str, str]] = dataclasses.field(default_factory=list, init=False)
+
+    def __call__(self, command, *, timeout, **kwargs):
+        endpoint = command[-1]
+        n = len(self.calls)
+        self.calls.append((endpoint, timeout, self.clock()))
+        if "POST" in command:
+            self.posts.append((endpoint, kwargs["input"]))
+        wait = self.latencies[n] if n < len(self.latencies) else 0.0
+        if wait is None or wait >= timeout:
+            self.clock.sleep(timeout)
+            raise subprocess.TimeoutExpired(command, timeout)
+        self.clock.sleep(wait)
+
+        if "/check-runs" in endpoint:
+            red = [_run(3, ARCH, "completed", "failure")]
+            stdout = json.dumps({"total_count": 1, "check_runs": red})
+        elif "/issues?state=open" in endpoint:
+            if self.lookup_error:
+                return subprocess.CompletedProcess(command, 1, stderr=self.lookup_error)
+            page = int(endpoint.rsplit("page=", 1)[1])
+            if page <= self.open_pages:
+                stdout = json.dumps([
+                    {"number": page * 1_000 + k, "title": f"pr {k}", "pull_request": {}}
+                    for k in range(100)
+                ])
+            else:
+                issue = {"number": 512, "title": rp.LEDGER_CURATION_ISSUE_TITLE}
+                stdout = json.dumps([issue] if self.match else [])
+        elif self.post_error:
+            return subprocess.CompletedProcess(command, 1, stderr=self.post_error)
+        else:
+            stdout = self.post_response
+        return subprocess.CompletedProcess(command, 0, stdout=stdout)
 
 
 def test_a_missing_verdict_is_filed_when_the_dry_run_predicts_red(
     monkeypatch,
 ) -> None:
-    calls: list = []
-    monkeypatch.setattr(rp, "_gh_api", _issue_api(calls, [[]]))
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
     predicted = rp.CatalogCuration(files={}, residual=("'x' on 'y': first strip",))
     rp.report_arch_checks_at_merge(
         REPO, 7, "d" * 40, state="pending", runs="Arch checks: no check run yet",
-        curation=predicted, run_url=None,
+        curation=predicted, run_url=None, clock=clock,
     )
-    created = [body for args, body in calls if args[-1] == f"repos/{REPO}/issues"]
-    assert len(created) == 1
-    assert "dry run predicts it red" in created[0]["body"]
-    assert "'x' on 'y': first strip" in created[0]["body"]
-    calls.clear()
+    ((endpoint, body),) = gh.posts
+    assert endpoint == f"repos/{REPO}/issues"
+    message = json.loads(body)["body"]
+    assert "dry run predicts it red" in message
+    assert "'x' on 'y': first strip" in message
+    gh.calls.clear()
     rp.report_arch_checks_at_merge(
         REPO, 7, "d" * 40, state="pending", runs="Arch checks: queued",
-        curation=rp.CatalogCuration(files={}), run_url=None,
+        curation=rp.CatalogCuration(files={}), run_url=None, clock=clock,
     )
-    assert calls == []
+    assert gh.calls == []
 
 
 def test_the_open_curation_issue_is_found_past_the_first_page(monkeypatch) -> None:
-    calls: list = []
-    filler = [
-        {"number": n, "title": f"pr {n}", "pull_request": {}} for n in range(100)
-    ]
-    match = {"number": 512, "title": rp.LEDGER_CURATION_ISSUE_TITLE}
-    monkeypatch.setattr(rp, "_gh_api", _issue_api(calls, [filler, [match]]))
-    rp._file_ledger_curation_issue(REPO, "body")
-    posts = [args[-1] for args, _ in calls if "POST" in args]
-    assert posts == [f"repos/{REPO}/issues/512/comments"]
-
-
-# --- Issue filing shares one deadline -----------------------------------------
-
-
-def _timed_issue_api(fake_clock, calls: list, *, latency, open_pages=0, match=False):
-    """A GitHub API on a fake clock: the n-th call takes ``latency(n)``
-    seconds to answer, or never answers (None). As with _gh_api, a call
-    whose timeout runs out first raises once that timeout has elapsed.
-    ``open_pages`` full pages of other open issues and pull requests come
-    before a short last page, which holds the curation issue if ``match``.
-    Records (args, timeout, start time) for every call."""
-
-    def api(
-        *args: str, input_body=None, timeout=None, deadline=None, clock=None
-    ) -> str:
-        # The red-base check-runs read passes its own relative timeout.
-        if "/check-runs" not in args[-1]:
-            timeout = deadline - clock()
-            if timeout <= 0:
-                raise rp.LedgerProposalError("filing deadline reached")
-        n = len(calls)
-        calls.append((args, timeout, fake_clock.now))
-        wait = latency(n)
-        if wait is None or wait >= timeout:
-            fake_clock.sleep(timeout)
-            raise rp.GhApiTimeout(
-                f"gh api {' '.join(args)} timed out after {timeout:g} s"
-            )
-        fake_clock.sleep(wait)
-        joined = " ".join(args)
-        if "/check-runs" in joined:
-            red = [_run(3, ARCH, "completed", "failure")]
-            return json.dumps({"total_count": 1, "check_runs": red})
-        if "/issues?state=open" in joined:
-            page = int(joined.rsplit("page=", 1)[1])
-            if page <= open_pages:
-                return json.dumps([
-                    {"number": page * 1_000 + k, "title": f"pr {k}", "pull_request": {}}
-                    for k in range(100)
-                ])
-            title = rp.LEDGER_CURATION_ISSUE_TITLE
-            return json.dumps([{"number": 512, "title": title}] if match else [])
-        return json.dumps({"number": 99, "html_url": "https://x/99"})
-
-    return api
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock, open_pages=1, match=True)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    rp._file_ledger_curation_issue(REPO, "body", clock=clock)
+    assert [path for path, _ in gh.posts] == [f"repos/{REPO}/issues/512/comments"]
 
 
 def _report_merge_red(clock) -> None:
@@ -295,7 +306,8 @@ def _report_base_red(clock) -> None:
 def test_gh_api_checks_the_deadline_after_serializing_the_post(
     monkeypatch, timeout, expected
 ) -> None:
-    clock = _FakeClock()
+    clock = _FakeClock(_FILING_START)
+    deadline = clock() + 3.0
     dumps = rp.json.dumps
     timeouts = []
 
@@ -310,7 +322,7 @@ def test_gh_api_checks_the_deadline_after_serializing_the_post(
     def post():
         rp._gh_api(
             "-X", "POST", f"repos/{REPO}/issues", input_body={"body": "test"},
-            deadline=3.0, clock=clock, timeout=timeout,
+            deadline=deadline, clock=clock, timeout=timeout,
         )
 
     monkeypatch.setattr(rp.json, "dumps", slow_dumps)
@@ -318,31 +330,133 @@ def test_gh_api_checks_the_deadline_after_serializing_the_post(
     post()  # Serialization leaves one second.
     assert timeouts == [expected]
     with pytest.raises(rp.LedgerProposalError, match="ran out of the 120 s allowed"):
-        post()  # Starts at 2 s, ready to spawn at 4 s.
+        post()  # Four seconds elapsed after the second serialization.
     assert timeouts == [expected]
+
+
+def test_gh_api_does_not_spawn_at_exact_expiry(monkeypatch) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    with pytest.raises(rp.LedgerProposalError, match="ran out of the 120 s allowed"):
+        rp._gh_api(f"repos/{REPO}/issues", deadline=clock(), clock=clock)
+    assert gh.calls == []
+
+
+@pytest.mark.parametrize(
+    "stderr, status",
+    [
+        ("gh: " + "x" * 500 + " (HTTP 422)\n", 422),
+        ("gh: Gateway Timeout (HTTP 504)\n", 504),
+        ("gh: (HTTP 404) followed by a connection error", None),
+    ],
+    ids=["truncated", "gateway", "nonterminal"],
+)
+def test_gh_api_preserves_the_error_message_and_reads_the_status_suffix(
+    monkeypatch, stderr, status
+) -> None:
+    gh = _IssueGh(_FakeClock(_FILING_START), lookup_error=stderr)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    endpoint = f"repos/{REPO}/issues?state=open&page=1"
+    with pytest.raises(RuntimeError) as caught:
+        rp._gh_api(endpoint, timeout=7)
+    assert str(caught.value) == f"gh api {endpoint} failed: {stderr.strip()[:500]}"
+    assert caught.value.status == status
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+@pytest.mark.parametrize("match", [False, True], ids=["create", "comment"])
+@pytest.mark.parametrize(
+    "stderr, expected",
+    [
+        ("net/http: timeout awaiting response headers", _UNCONFIRMED),
+        ("gh: Gateway Timeout (HTTP 504)\n", _UNCONFIRMED),
+        ("gh: Validation Failed (HTTP 422)\n", _FAILED),
+        ("gh: Not Found (HTTP 404)\n", _FAILED),
+    ],
+    ids=["network-timeout", "504", "422", "404"],
+)
+def test_filing_post_reports_only_a_4xx_as_rejected(
+    monkeypatch, capsys, report, match, stderr, expected
+) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock, match=match, post_error=stderr)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    report(clock)
+    endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
+    assert [path for path, _ in gh.posts] == [endpoint]
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, expected)
+    assert stderr.strip() in out
+    assert ("GitHub may have applied" in out) == (expected == _UNCONFIRMED)
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+def test_a_failed_issue_lookup_cannot_have_filed(monkeypatch, capsys, report) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock, lookup_error="gh: Gateway Timeout (HTTP 504)")
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    report(clock)
+    assert gh.posts == []
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, _FAILED)
+    assert gh.lookup_error in out
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+def test_expiry_before_the_post_cannot_have_filed(monkeypatch, capsys, report) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    lookup = rp._open_ledger_curation_issue
+
+    def slow_lookup(*args, **kwargs):
+        issue = lookup(*args, **kwargs)
+        clock.sleep(rp.LEDGER_CURATION_ISSUE_SECONDS)
+        return issue
+
+    monkeypatch.setattr(rp, "_open_ledger_curation_issue", slow_lookup)
+    report(clock)
+    assert gh.posts == []
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, _FAILED)
+    assert "ran out of the 120 s allowed" in out
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+@pytest.mark.parametrize("response", ["{", "[]", "{}"])
+def test_a_successful_create_without_a_location_is_filed(
+    monkeypatch, capsys, report, response
+) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock, post_response=response)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    report(clock)
+    assert [path for path, _ in gh.posts] == [f"repos/{REPO}/issues"]
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, _FILED)
+    assert f"{REPO} (issue created" in out and "no URL" in out
 
 
 @pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
 def test_a_stalled_issue_api_cannot_hold_the_run(monkeypatch, capsys, report) -> None:
     """A stalled lookup spends the filing budget before any POST is sent."""
-    clock = _FakeClock()
-    calls: list = []
-
-    def latency(n: int):
-        # report_red_ledger_base reads the branch head's check runs first.
-        first_issue_call = 1 if report is _report_base_red else 0
-        return 0.0 if n < first_issue_call else None
-
-    monkeypatch.setattr(rp, "_gh_api", _timed_issue_api(clock, calls, latency=latency))
+    clock = _FakeClock(_FILING_START)
+    # report_red_ledger_base reads the branch head's check runs first.
+    latencies = [0.0, None] if report is _report_base_red else [None]
+    gh = _IssueGh(clock, latencies=latencies)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
     report(clock)
     budget = rp.LEDGER_CURATION_ISSUE_SECONDS
-    issue_calls = [call for call in calls if "/check-runs" not in call[0][0]]
-    assert [(timeout, at) for _args, timeout, at in issue_calls] == [(budget, 0.0)]
-    assert "/issues?state=open" in issue_calls[0][0][0]
-    assert clock.now == budget
+    issue_calls = [call for call in gh.calls if "/check-runs" not in call[0]]
+    assert issue_calls == [
+        (f"repos/{REPO}/issues?state=open&per_page=100&page=1", budget, _FILING_START)
+    ]
+    assert gh.posts == []
+    assert clock.now == _FILING_START + budget
     out = capsys.readouterr().out
-    assert "could not file the ledger curation issue" in out and "timed out" in out
-    assert "unconfirmed" not in out
+    _assert_filing_outcome(out, _FAILED)
+    assert "timed out" in out
 
 
 @pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
@@ -350,27 +464,25 @@ def test_a_stalled_issue_api_cannot_hold_the_run(monkeypatch, capsys, report) ->
 def test_a_post_applied_without_a_response_is_unconfirmed(
     monkeypatch, capsys, report, match
 ) -> None:
-    clock = _FakeClock()
-    calls: list = []
+    clock = _FakeClock(_FILING_START)
     post_index = 2 if report is _report_base_red else 1
-    api = _timed_issue_api(
-        clock, calls, match=match, latency=lambda n: 0.0 if n < post_index else None,
-    )
-    monkeypatch.setattr(rp, "_gh_api", api)
+    gh = _IssueGh(clock, match=match, latencies=[0.0] * post_index + [None])
+    monkeypatch.setattr(rp.subprocess, "run", gh)
     report(clock)
-    posts = [args[-1] for args, _, _ in calls if "POST" in args]
     endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
-    assert posts == [endpoint]
+    assert [path for path, _ in gh.posts] == [endpoint]
     out = capsys.readouterr().out
-    assert "ledger curation issue filing unconfirmed" in out
-    assert "could not file" not in out and "ledger curation filed:" not in out
+    _assert_filing_outcome(out, _UNCONFIRMED)
     assert "POST" in out and "timed out after 120 s" in out
     assert "GitHub may have applied" in out
     assert f'open issue in {REPO} titled "{rp.LEDGER_CURATION_ISSUE_TITLE}"' in out
 
 
+@example(origin=10_000.0, latencies=[30.0, 20.0], open_pages=1, match=True)
+@example(origin=0.0, latencies=[60.0, 60.0], open_pages=1, match=False)
 @settings(max_examples=300, deadline=None)
 @given(
+    origin=st.floats(0, 1e7),
     latencies=st.lists(
         st.one_of(st.none(), st.floats(0, 70, allow_nan=False)), max_size=14
     ),
@@ -378,87 +490,82 @@ def test_a_post_applied_without_a_response_is_unconfirmed(
     match=st.booleans(),
 )
 def test_issue_filing_ends_by_its_deadline_and_files_whatever_fits(
-    latencies, open_pages, match
+    origin, latencies, open_pages, match
 ) -> None:
-    """On the fake clock, for any API latencies (stalled calls included)
-    and any number of pages of open issues:
+    """For the red merge reporter on a fake clock with variable origin,
+    paginated lookups and subprocess calls that answer or time out:
 
-    F1 each call's timeout is the time left when it would spawn. No call
-       starts once the budget is spent.
-    F2 filing ends by the deadline, and the report never raises.
+    F1 each subprocess timeout is the time left at spawn. No call starts
+       once the budget is spent.
+    F2 the reporter returns by the deadline on this clock.
     F3 filing is confirmed exactly when the lookup finishes within the
-       page cap and every required call (each page and one POST) answers
-       within the remaining budget."""
-    clock = _FakeClock()
-    calls: list = []
-    api = _timed_issue_api(
-        clock, calls, open_pages=open_pages, match=match,
-        latency=lambda n: latencies[n] if n < len(latencies) else 0.0,
-    )
+       page cap and every required call answers inside its timeout.
+    U  a timed-out POST is unconfirmed. No POST is retried.
+    """
+    clock = _FakeClock(origin)
+    gh = _IssueGh(clock, open_pages=open_pages, match=match, latencies=latencies)
     out = io.StringIO()
     with pytest.MonkeyPatch.context() as patch, contextlib.redirect_stdout(out):
-        patch.setattr(rp, "_gh_api", api)
+        patch.setattr(rp.subprocess, "run", gh)
         _report_merge_red(clock)
-    # A leaked stub can mimic the hung gh's timeout in a later test.
-    assert rp._gh_api is not api
-    budget = rp.LEDGER_CURATION_ISSUE_SECONDS
-    for _args, timeout, at in calls:  # F1
-        assert at < budget and timeout == budget - at
-    assert clock.now <= budget * (1 + 1e-12)  # F2
-    # F3: the calls filing needs, each answering inside what is left.
-    max_pages = rp.LEDGER_CURATION_ISSUE_MAX_PAGES
-    needed = open_pages + 2 if open_pages < max_pages else None
-    now, fits = 0.0, needed is not None
-    for n in range(needed or 0):
-        wait = latencies[n] if n < len(latencies) else 0.0
-        if wait is None or wait >= budget - now:
-            fits = False
-            break
-        now += wait
-    filed = "ledger curation filed: " in out.getvalue()
-    assert filed == fits, (out.getvalue(), calls)
-    if filed:
-        assert len(calls) == needed
-        post = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
-        assert calls[-1][0][-1] == post
-    elif "POST" in calls[-1][0]:
-        assert "ledger curation issue filing unconfirmed" in out.getvalue()
-        assert "could not file" not in out.getvalue()
+    # A leaked stub can mimic the hung process's timeout in a later test.
+    assert rp.subprocess.run is not gh
+    deadline = origin + rp.LEDGER_CURATION_ISSUE_SECONDS
+    assert gh.calls
+    for _endpoint, timeout, at in gh.calls:  # F1
+        assert at < deadline and timeout == deadline - at
+    assert clock.now <= deadline + 1e-9  # F2
+    # F3 and U: predict the outcome from the pages and latencies alone.
+    pages = open_pages + 1
+    expected = _FAILED
+    if pages <= rp.LEDGER_CURATION_ISSUE_MAX_PAGES:
+        now = origin
+        for n in range(pages + 1):
+            if now >= deadline:
+                break
+            wait = latencies[n] if n < len(latencies) else 0.0
+            if wait is None or wait >= deadline - now:
+                if n == pages:  # Only the POST could have taken effect.
+                    expected = _UNCONFIRMED
+                break
+            now += wait
+        else:
+            expected = _FILED
+    if expected == _FAILED:
+        assert gh.posts == []
     else:
-        assert "could not file the ledger curation issue" in out.getvalue()
-        assert "unconfirmed" not in out.getvalue()
+        assert len(gh.calls) == pages + 1
+        post = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
+        assert [path for path, _ in gh.posts] == [post]
+    _assert_filing_outcome(out.getvalue(), expected)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="uses a shell script as gh")
 @pytest.mark.parametrize("post", [False, True], ids=["lookup", "post"])
 def test_a_hung_gh_process_is_killed_at_the_filing_deadline(
-    monkeypatch, capsys, tmp_path, post
+    monkeypatch, capsys, post
 ) -> None:
-    """End to end through _gh_api and subprocess: a gh that never answers is
-    killed when the filing budget runs out, and the report returns."""
+    """Exercise the real subprocess timeout with a sleeping child in place of gh."""
     if post:
         # Make the POST the first subprocess. A real lookup could itself
         # time out on a loaded machine before the POST is reached.
         monkeypatch.setattr(rp, "_open_ledger_curation_issue", lambda *a, **kw: None)
-    fake_gh = tmp_path / "gh"
-    fake_gh.write_text("#!/bin/sh\nexec sleep 60\n")
-    fake_gh.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
+    real_run = subprocess.run
+    commands = []
+
+    def hung(command, **kwargs):
+        commands.append(command)
+        return real_run([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+
+    monkeypatch.setattr(rp.subprocess, "run", hung)
     monkeypatch.setattr(rp, "LEDGER_CURATION_ISSUE_SECONDS", 0.5)
     started = time.monotonic()
-    # A frozen filing clock: the stalled call always gets the whole 0.5 s,
-    # however long a loaded machine takes to reach it, and subprocess
-    # times it on the real clock.
-    _report_merge_red(lambda: 0.0)
-    # Generous for a loaded machine; the hung gh alone would take 60 s.
+    # A frozen filing clock gives the child the whole 0.5 s even on a loaded
+    # machine. subprocess times it on the real clock.
+    _report_merge_red(_FakeClock(_FILING_START))
     assert time.monotonic() - started < 15
+    assert ["POST" in command for command in commands] == [post]
     out = capsys.readouterr().out
-    if post:
-        assert "ledger curation issue filing unconfirmed" in out
-        assert "could not file" not in out
-    else:
-        assert "could not file the ledger curation issue" in out
-        assert "unconfirmed" not in out
+    _assert_filing_outcome(out, _UNCONFIRMED if post else _FAILED)
     assert "timed out after 0.5 s" in out
 
 
@@ -974,7 +1081,9 @@ def test_land_merges_on_an_earlier_confirmation(monkeypatch, ending) -> None:
     else:
         # The wait for Arch checks runs the whole budget: the last read is
         # at the deadline, and the merge follows it.
-        assert served == sorted(read_at) and len(served) > 4
+        assert [read_at[i] for i in served] == [
+            0, 20, 60, 140, 260, 380, 500, 600,
+        ]
         assert read_at[served[-1]] == clock.now == 600
 
 

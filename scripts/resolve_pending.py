@@ -14049,7 +14049,15 @@ def ledger_state(repo: str, branch: str, path: str) -> tuple[str, str, str]:
     return base64.b64decode(payload["content"]).decode(), payload["sha"], repo_sha
 
 
-class GhApiTimeout(RuntimeError):  # noqa: N818
+class GhApiError(RuntimeError):
+    """A failed gh invocation, with the HTTP status if gh reported one."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class GhApiTimeout(GhApiError):  # noqa: N818
     """gh timed out waiting for a GitHub API response."""
 
 
@@ -14088,8 +14096,11 @@ def _gh_api(
             f"gh api {' '.join(args)} timed out after {timeout:g} s"
         ) from exc
     if completed.returncode != 0:
-        raise RuntimeError(
-            f"gh api {' '.join(args)} failed: {completed.stderr.strip()[:500]}"
+        stderr = completed.stderr.strip()
+        status = re.search(r"\(HTTP ([0-9]{3})\)\Z", stderr)
+        raise GhApiError(
+            f"gh api {' '.join(args)} failed: {stderr[:500]}",
+            status=int(status[1]) if status else None,
         )
     return completed.stdout
 
@@ -16064,7 +16075,7 @@ LEDGER_CURATION_ISSUE_SECONDS = 120.0
 
 
 class LedgerCurationUnconfirmed(LedgerProposalError):  # noqa: N818
-    """GitHub may have created the issue or comment before gh timed out."""
+    """GitHub may have created the issue or comment despite gh's failure."""
 
 
 def _open_ledger_curation_issue(
@@ -16100,10 +16111,10 @@ def _open_ledger_curation_issue(
 def _file_ledger_curation_issue(
     repo: str, body: str, *, clock: Callable[[], float] = time.monotonic
 ) -> str:
-    """Comment on the open curation issue or open one and return its URL.
+    """Comment on the open curation issue or open one and report its location.
 
-    The lookup and a single POST share one deadline. A timed-out POST may
-    have taken effect, so report it as unconfirmed without retrying.
+    The lookup and a single POST share one deadline. Only an HTTP 4xx
+    confirms that GitHub rejected a POST. Never retry an uncertain write.
     """
     deadline = clock() + LEDGER_CURATION_ISSUE_SECONDS
     issue = _open_ledger_curation_issue(repo, deadline=deadline, clock=clock)
@@ -16126,15 +16137,23 @@ def _file_ledger_curation_issue(
             deadline=deadline,
             clock=clock,
         )
-    except GhApiTimeout as exc:
+    except GhApiError as exc:
+        if exc.status is not None and 400 <= exc.status < 500:
+            raise
         raise LedgerCurationUnconfirmed(
             f"{exc}. GitHub may have applied the POST. Check the open issue "
             f'in {repo} titled "{LEDGER_CURATION_ISSUE_TITLE}".'
         ) from exc
-    created = json.loads(response)
-    if type(created) is not dict:
-        raise LedgerProposalError("GitHub did not return the created issue")
-    return str(created.get("html_url") or created.get("number"))
+    # A successful POST confirms creation even if the response is unreadable.
+    try:
+        created = json.loads(response)
+    except (ValueError, RecursionError):
+        created = None
+    if isinstance(created, dict):
+        location = created.get("html_url") or created.get("number")
+        if location:
+            return str(location)
+    return f"{repo} (issue created, but GitHub's response named no URL)"
 
 
 def report_arch_checks_at_merge(
