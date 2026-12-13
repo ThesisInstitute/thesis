@@ -1,0 +1,8 @@
+{
+  "schemaVersion": "thesis_record_day_index_v1",
+  "integrityNote": "informational only; chain links are authoritative",
+  "snapshots": [
+    "digest-49070282545-1.json",
+    "digest-49072391882-1.json"
+  ]
+}

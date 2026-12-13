@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "thesis_rfc3161_witness_v2",
+  "status": "available",
+  "digestSha256": "1a0a001ad276c6a468936c9f9d7701b625f6a7e82efa1d38c2a332e91cbacd7b",
+  "trustBundleId": "tsa-anchors-v3",
+  "trustBundlePath": "records/trust/tsa-anchors-v3.json",
+  "trustBundleSha256": "a7a8043930e43de4a993df43c8afdbd19bbd85be2f6a5ae6c9a6636c42d22b7e",
+  "anchorOutcomes": [
+    {
+      "status": "unavailable",
+      "tsa": "https://freetsa.org/tsr",
+      "tsaAnchorId": "freetsa-root-2016",
+      "reason": "pinned timestamp verification failed: OpenSSL command failed (openssl ts -reply -config /dev/null -in /home/runner/work/thesis/thesis/records/2026-12-08/digest-47979140018-1.freetsa-root-2016.tsr -token_out -out /tmp/thesis-tsa-42gc_93o/token.der): Using configuration from /dev/null\n400767F313710000:error:0688000D:asn1 encoding routines:ASN1_item_i2d_bio:ASN1 lib:../crypto/asn1/a_i2d_fp.c:92:"
+    },
+    {
+      "status": "available",
+      "tsa": "http://timestamp.digicert.com",
+      "tsaAnchorId": "digicert-trusted-root-g4",
+      "tokenPath": "records/2026-12-08/digest-47979140018-1.digicert-trusted-root-g4.tsr",
+      "tokenSha256": "c18e2d680b3f450fbcd2f0e15f8be98f4030090151906dead98ca480cb7db588",
+      "tsaPolicyOid": "2.16.840.1.114412.7.1",
+      "tsaImprintAlgorithmOid": "2.16.840.1.101.3.4.2.1",
+      "tsaGenTime": "2026-12-08T03:33:53Z",
+      "tsaSignerCertificateSha256": "2da09da7f4131f9fe72db6c5e6e9c9656755af043f1ea742cc0d2120e141ebfc",
+      "tsaSignerSpkiSha256": "753596b60a629061144cbd312017bbfb77510eac20b7eadc5fafb7cabe142fd5"
+    }
+  ],
+  "supplementalOutcomes": []
+}

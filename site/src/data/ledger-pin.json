@@ -2,17 +2,17 @@
   "schemaVersion": "thesis_ledger_pin_v1",
   "repo": "PolicyEngine/chronicle",
   "branch": "codex/thesis-ledger-facts",
-  "sha": "810b8c7babae06479a39a0222082b816a5170c96",
-  "jsonlSha256": "4bdb5e0d99740fb13627a3b44b450cf8855ee79c63d76b2ee72cc2098c6bbfa8",
-  "jsonlBytes": 811633,
-  "catalogSha256": "8baaf600dfcaf76598ef8c3b700f9ef72843c39cb2a725b3f8bd7230eb198f25",
-  "catalogBytes": 206499,
-  "lineCount": 350,
-  "pinnedAtUtc": "2026-11-08T22:04:29Z",
+  "sha": "affbcb2b03256f048928fea3336367e8fba57a07",
+  "jsonlSha256": "d644e28ad0577d25d919ae8d53d1d760c18193bba621b202ef805498446cc055",
+  "jsonlBytes": 820163,
+  "catalogSha256": "ac015310e5a02cf242bd775e54a7cd61cbbe7ff40330bf6e46ed37473beeec2b",
+  "catalogBytes": 207034,
+  "lineCount": 353,
+  "pinnedAtUtc": "2026-12-02T12:10:07Z",
   "releaseHead": {
-    "index": 33,
-    "manifestSha256": "b65c1f70c3b64aa2ee309833979fc1408b079ab3a6596035bbc7ebb40e018e4f",
-    "freetsaGenTimeUtc": "2026-11-08T21:58:26Z",
-    "digicertGenTimeUtc": "2026-11-08T21:58:27Z"
+    "index": 35,
+    "manifestSha256": "9d3f011da220b9dd137ce886bf717552dac8540a8afb7bc616d686293499c1ef",
+    "freetsaGenTimeUtc": "2026-12-02T12:04:01Z",
+    "digicertGenTimeUtc": "2026-12-02T12:04:01Z"
   }
 }
