@@ -45,9 +45,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import resolve_pending as rp  # noqa: E402
 
-# Module-scoped patches (monkeypatch_session) outlive their test, so a test
-# that needs the real transport sets it back explicitly.
-_REAL_GH_API = rp._gh_api
 REPO = "PolicyEngine/chronicle"
 ARCH = rp.ARCH_CHECKS_GATE
 
@@ -237,10 +234,10 @@ def test_the_open_curation_issue_is_found_past_the_first_page(monkeypatch) -> No
     assert posts == [f"repos/{REPO}/issues/512/comments"]
 
 
-# --- Issue filing ends by its deadline -----------------------------------------
+# --- Issue filing shares one deadline -----------------------------------------
 
 
-def _timed_issue_api(clock, calls: list, *, latency, open_pages=0, match=False):
+def _timed_issue_api(fake_clock, calls: list, *, latency, open_pages=0, match=False):
     """A GitHub API on a fake clock: the n-th call takes ``latency(n)``
     seconds to answer, or never answers (None). As with _gh_api, a call
     whose timeout runs out first raises once that timeout has elapsed.
@@ -248,17 +245,23 @@ def _timed_issue_api(clock, calls: list, *, latency, open_pages=0, match=False):
     before a short last page, which holds the curation issue if ``match``.
     Records (args, timeout, start time) for every call."""
 
-    def api(*args: str, input_body=None, timeout=None) -> str:
+    def api(
+        *args: str, input_body=None, timeout=None, deadline=None, clock=None
+    ) -> str:
+        # The red-base check-runs read passes its own relative timeout.
+        if "/check-runs" not in args[-1]:
+            timeout = deadline - clock()
+            if timeout <= 0:
+                raise rp.LedgerProposalError("filing deadline reached")
         n = len(calls)
-        calls.append((args, timeout, clock.now))
+        calls.append((args, timeout, fake_clock.now))
         wait = latency(n)
-        if timeout is not None and (wait is None or wait >= timeout):
-            clock.now += timeout
-            raise RuntimeError(f"gh api {' '.join(args)} timed out after {timeout:g} s")
-        if wait is None:
-            # Unbounded against a stalled API: a real run would hang here.
-            raise RuntimeError("unbounded call to a stalled API")
-        clock.now += wait
+        if wait is None or wait >= timeout:
+            fake_clock.sleep(timeout)
+            raise rp.GhApiTimeout(
+                f"gh api {' '.join(args)} timed out after {timeout:g} s"
+            )
+        fake_clock.sleep(wait)
         joined = " ".join(args)
         if "/check-runs" in joined:
             red = [_run(3, ARCH, "completed", "failure")]
@@ -288,12 +291,40 @@ def _report_base_red(clock) -> None:
     assert rp.report_red_ledger_base(REPO, "b" * 40, clock=clock) == "failed"
 
 
+@pytest.mark.parametrize("timeout, expected", [(None, 1.0), (5.0, 1.0), (0.5, 0.5)])
+def test_gh_api_checks_the_deadline_after_serializing_the_post(
+    monkeypatch, timeout, expected
+) -> None:
+    clock = _FakeClock()
+    dumps = rp.json.dumps
+    timeouts = []
+
+    def slow_dumps(body):
+        clock.sleep(2)
+        return dumps(body)
+
+    def run(command, *, timeout, **kwargs):
+        timeouts.append(timeout)
+        return subprocess.CompletedProcess(command, 0, stdout="{}")
+
+    def post():
+        rp._gh_api(
+            "-X", "POST", f"repos/{REPO}/issues", input_body={"body": "test"},
+            deadline=3.0, clock=clock, timeout=timeout,
+        )
+
+    monkeypatch.setattr(rp.json, "dumps", slow_dumps)
+    monkeypatch.setattr(rp.subprocess, "run", run)
+    post()  # Serialization leaves one second.
+    assert timeouts == [expected]
+    with pytest.raises(rp.LedgerProposalError, match="ran out of the 120 s allowed"):
+        post()  # Starts at 2 s, ready to spawn at 4 s.
+    assert timeouts == [expected]
+
+
 @pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
 def test_a_stalled_issue_api_cannot_hold_the_run(monkeypatch, capsys, report) -> None:
-    """Round 5's nit: filing paginated and posted with no time bound, so a
-    GitHub API that never answers would hold a run whose rows had merged
-    and still had to be published. Now the first stalled call waits out the
-    filing budget, nothing is called after it, and the run goes on."""
+    """A stalled lookup spends the filing budget before any POST is sent."""
     clock = _FakeClock()
     calls: list = []
 
@@ -307,9 +338,35 @@ def test_a_stalled_issue_api_cannot_hold_the_run(monkeypatch, capsys, report) ->
     budget = rp.LEDGER_CURATION_ISSUE_SECONDS
     issue_calls = [call for call in calls if "/check-runs" not in call[0][0]]
     assert [(timeout, at) for _args, timeout, at in issue_calls] == [(budget, 0.0)]
+    assert "/issues?state=open" in issue_calls[0][0][0]
     assert clock.now == budget
     out = capsys.readouterr().out
     assert "could not file the ledger curation issue" in out and "timed out" in out
+    assert "unconfirmed" not in out
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+@pytest.mark.parametrize("match", [False, True], ids=["create", "comment"])
+def test_a_post_applied_without_a_response_is_unconfirmed(
+    monkeypatch, capsys, report, match
+) -> None:
+    clock = _FakeClock()
+    calls: list = []
+    post_index = 2 if report is _report_base_red else 1
+    api = _timed_issue_api(
+        clock, calls, match=match, latency=lambda n: 0.0 if n < post_index else None,
+    )
+    monkeypatch.setattr(rp, "_gh_api", api)
+    report(clock)
+    posts = [args[-1] for args, _, _ in calls if "POST" in args]
+    endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
+    assert posts == [endpoint]
+    out = capsys.readouterr().out
+    assert "ledger curation issue filing unconfirmed" in out
+    assert "could not file" not in out and "ledger curation filed:" not in out
+    assert "POST" in out and "timed out after 120 s" in out
+    assert "GitHub may have applied" in out
+    assert f'open issue in {REPO} titled "{rp.LEDGER_CURATION_ISSUE_TITLE}"' in out
 
 
 @settings(max_examples=300, deadline=None)
@@ -321,29 +378,29 @@ def test_a_stalled_issue_api_cannot_hold_the_run(monkeypatch, capsys, report) ->
     match=st.booleans(),
 )
 def test_issue_filing_ends_by_its_deadline_and_files_whatever_fits(
-    monkeypatch_session, latencies, open_pages, match
+    latencies, open_pages, match
 ) -> None:
-    """For any API latencies (stalled calls included) and any number of
-    pages of open issues:
+    """On the fake clock, for any API latencies (stalled calls included)
+    and any number of pages of open issues:
 
-    F1 every call carries a timeout of exactly what the filing budget has
-       left when it starts, and no call starts once the budget is spent;
-    F2 filing ends by the deadline, and the report never raises;
-    F3 the issue is filed exactly when every call filing needs (each page
-       read until the issue is found or a short page ends the listing,
-       then one post) answers inside what the budget has left. The
-       deadline drops nothing that fits."""
+    F1 each call's timeout is the time left when it would spawn. No call
+       starts once the budget is spent.
+    F2 filing ends by the deadline, and the report never raises.
+    F3 filing is confirmed exactly when the lookup finishes within the
+       page cap and every required call (each page and one POST) answers
+       within the remaining budget."""
     clock = _FakeClock()
     calls: list = []
-    monkeypatch_session.setattr(
-        rp, "_gh_api", _timed_issue_api(
-            clock, calls, open_pages=open_pages, match=match,
-            latency=lambda n: latencies[n] if n < len(latencies) else 0.0,
-        ),
+    api = _timed_issue_api(
+        clock, calls, open_pages=open_pages, match=match,
+        latency=lambda n: latencies[n] if n < len(latencies) else 0.0,
     )
     out = io.StringIO()
-    with contextlib.redirect_stdout(out):
+    with pytest.MonkeyPatch.context() as patch, contextlib.redirect_stdout(out):
+        patch.setattr(rp, "_gh_api", api)
         _report_merge_red(clock)
+    # A leaked stub can mimic the hung gh's timeout in a later test.
+    assert rp._gh_api is not api
     budget = rp.LEDGER_CURATION_ISSUE_SECONDS
     for _args, timeout, at in calls:  # F1
         assert at < budget and timeout == budget - at
@@ -364,31 +421,44 @@ def test_issue_filing_ends_by_its_deadline_and_files_whatever_fits(
         assert len(calls) == needed
         post = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
         assert calls[-1][0][-1] == post
+    elif "POST" in calls[-1][0]:
+        assert "ledger curation issue filing unconfirmed" in out.getvalue()
+        assert "could not file" not in out.getvalue()
     else:
         assert "could not file the ledger curation issue" in out.getvalue()
+        assert "unconfirmed" not in out.getvalue()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="uses a shell script as gh")
+@pytest.mark.parametrize("post", [False, True], ids=["lookup", "post"])
 def test_a_hung_gh_process_is_killed_at_the_filing_deadline(
-    monkeypatch, capsys, tmp_path
+    monkeypatch, capsys, tmp_path, post
 ) -> None:
     """End to end through _gh_api and subprocess: a gh that never answers is
     killed when the filing budget runs out, and the report returns."""
+    if post:
+        # Make the POST the first subprocess. A real lookup could itself
+        # time out on a loaded machine before the POST is reached.
+        monkeypatch.setattr(rp, "_open_ledger_curation_issue", lambda *a, **kw: None)
     fake_gh = tmp_path / "gh"
     fake_gh.write_text("#!/bin/sh\nexec sleep 60\n")
     fake_gh.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
-    monkeypatch.setattr(rp, "_gh_api", _REAL_GH_API)
     monkeypatch.setattr(rp, "LEDGER_CURATION_ISSUE_SECONDS", 0.5)
     started = time.monotonic()
-    # A frozen filing clock: the first call always gets the whole 0.5 s,
+    # A frozen filing clock: the stalled call always gets the whole 0.5 s,
     # however long a loaded machine takes to reach it, and subprocess
     # times it on the real clock.
     _report_merge_red(lambda: 0.0)
     # Generous for a loaded machine; the hung gh alone would take 60 s.
     assert time.monotonic() - started < 15
     out = capsys.readouterr().out
-    assert "could not file the ledger curation issue" in out
+    if post:
+        assert "ledger curation issue filing unconfirmed" in out
+        assert "could not file" not in out
+    else:
+        assert "could not file the ledger curation issue" in out
+        assert "unconfirmed" not in out
     assert "timed out after 0.5 s" in out
 
 
@@ -413,9 +483,7 @@ _GATE_NAMES = ["Append gate", "Trusted base append gate", ARCH, "Arch bundle dri
     ),
     refuse=st.booleans(),
 )
-def test_merge_happens_only_when_every_required_gate_passed(
-    monkeypatch_session, runs, refuse
-) -> None:
+def test_merge_happens_only_when_every_required_gate_passed(runs, refuse) -> None:
     """For any check-run listing on the head, under either policy:
 
     I1 await_append_gates returns (the caller merges) only when
@@ -431,7 +499,6 @@ def test_merge_happens_only_when_every_required_gate_passed(
         _run(index + 1, name, status, conclusion)
         for index, (name, (status, conclusion)) in enumerate(runs)
     ]
-    _install_runs(monkeypatch_session, lambda: listing)
     required = (
         (*rp.REQUIRED_APPEND_GATES, ARCH) if refuse else rp.REQUIRED_APPEND_GATES
     )
@@ -442,10 +509,12 @@ def test_merge_happens_only_when_every_required_gate_passed(
 
     clock = _FakeClock()
     try:
-        verdicts = rp.await_append_gates(
-            REPO, "c" * 40, 7, timeout_seconds=60, poll_attempts=1,
-            gates=required, advisory=advisory, clock=clock, sleep=clock.sleep,
-        )
+        with pytest.MonkeyPatch.context() as patch:
+            _install_runs(patch, lambda: listing)
+            verdicts = rp.await_append_gates(
+                REPO, "c" * 40, 7, timeout_seconds=60, poll_attempts=1,
+                gates=required, advisory=advisory, clock=clock, sleep=clock.sleep,
+            )
     except rp.LedgerProposalError as exc:
         assert any(state(gate) != "passed" for gate in required)
         rejected = any(state(gate) == "failed" for gate in required)
@@ -488,7 +557,7 @@ def test_a_run_count_is_shown_only_while_min_runs_holds_the_gate() -> None:
 @settings(max_examples=300, deadline=None)
 @given(arch=st.lists(st.sampled_from(_SHAPES), max_size=4), need=st.integers(0, 3))
 def test_the_run_count_appears_exactly_when_min_runs_holds_a_passing_gate(
-    monkeypatch_session, arch, need
+    arch, need
 ) -> None:
     """For any Arch checks runs and min_runs, the advisory verdict
     await_append_gates returns carries a run count exactly when its state is
@@ -499,13 +568,14 @@ def test_the_run_count_appears_exactly_when_min_runs_holds_a_passing_gate(
         *(_run(100 + i, ARCH, status, conclusion)
           for i, (status, conclusion) in enumerate(arch)),
     ]
-    _install_runs(monkeypatch_session, lambda: runs)
     clock = _FakeClock()
-    verdicts = rp.await_append_gates(
-        REPO, "c" * 40, 7, timeout_seconds=60, poll_attempts=1, advisory=(ARCH,),
-        advisory_grace_seconds=0, min_runs={ARCH: need},
-        clock=clock, sleep=clock.sleep,
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        _install_runs(patch, lambda: runs)
+        verdicts = rp.await_append_gates(
+            REPO, "c" * 40, 7, timeout_seconds=60, poll_attempts=1, advisory=(ARCH,),
+            advisory_grace_seconds=0, min_runs={ARCH: need},
+            clock=clock, sleep=clock.sleep,
+        )
     state, described = verdicts[ARCH]
     own = rp.append_gate_state([run for run in runs if run["name"] == ARCH])
     assert ("runs completed)" in described) == (state == "pending" and own == "passed")
@@ -632,7 +702,7 @@ _PAST_A_PAGE = rp.APPEND_GATE_CHECK_RUN_PAGE_SIZE + 20
     expect=st.none(),
 )
 def test_every_merge_rests_on_a_confirmed_pass_in_the_latest_run_of_reads(
-    monkeypatch_session, pool, script, refuse, expect
+    pool, script, refuse, expect
 ) -> None:
     """Over any sequence of listings and failed reads (including listings
     longer than a page, required gates re-run mid-wait and the advisory
@@ -641,13 +711,12 @@ def test_every_merge_rests_on_a_confirmed_pass_in_the_latest_run_of_reads(
     unbroken run of passing reads it ends holds a confirmed pass (one page,
     or the same runs as the passing read before it). The advisory verdict
     returned is the advisory gate's state in that latest read."""
-    outcome = _check_gate_wait(monkeypatch_session, pool, script, refuse)
+    with pytest.MonkeyPatch.context() as patch:
+        outcome = _check_gate_wait(patch, pool, script, refuse)
     assert expect in (None, outcome)
 
 
-def test_the_gate_wait_property_reaches_merges_under_both_policies(
-    monkeypatch,
-) -> None:
+def test_the_gate_wait_property_reaches_merges_under_both_policies() -> None:
     """The property above checks its invariant only when a wait ends in a
     merge, so its generator must reach merges under each policy (round 3
     found it almost never did). This runs the same check on a fixed,
@@ -664,13 +733,15 @@ def test_the_gate_wait_property_reaches_merges_under_both_policies(
     @given(pool=_listing_pool(), script=_READ_SCRIPTS, refuse=st.booleans())
     def sample(pool, script, refuse) -> None:
         policy = "refuse" if refuse else "land"
-        outcomes[(policy, _check_gate_wait(monkeypatch, pool, script, refuse))] += 1
+        with pytest.MonkeyPatch.context() as patch:
+            outcome = _check_gate_wait(patch, pool, script, refuse)
+        outcomes[(policy, outcome)] += 1
 
     sample()
     for policy in ("land", "refuse"):
         merged = outcomes[(policy, "merged")]
         total = merged + outcomes[(policy, "refused")]
-        assert total and merged >= total // 20, (policy, merged, total)
+        assert total and 20 * merged >= total, (policy, merged, total)
 
 
 def _check_gate_wait(patch, pool, script, refuse) -> str:
@@ -937,13 +1008,6 @@ def test_a_required_rerun_restarts_the_advisory_grace(monkeypatch) -> None:
     )
     assert verdicts[ARCH][0] == "pending"
     assert clock.now >= repassed_at[0] + 300
-
-
-@pytest.fixture(scope="module")
-def monkeypatch_session():
-    patch = pytest.MonkeyPatch()
-    yield patch
-    patch.undo()
 
 
 # --- The strip proof ------------------------------------------------------------

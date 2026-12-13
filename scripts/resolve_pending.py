@@ -14049,26 +14049,42 @@ def ledger_state(repo: str, branch: str, path: str) -> tuple[str, str, str]:
     return base64.b64decode(payload["content"]).decode(), payload["sha"], repo_sha
 
 
+class GhApiTimeout(RuntimeError):  # noqa: N818
+    """gh timed out waiting for a GitHub API response."""
+
+
 def _gh_api(
     *args: str,
     input_body: dict[str, Any] | None = None,
     timeout: float | None = None,
+    deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> str:
     # Without `--input -` gh ignores stdin and sends an empty request body
     # (GitHub answers 422 "nil is not an object"); the flag precedes the
     # endpoint so callers' path arguments stay the trailing tokens.
     body_flags = ["--input", "-"] if input_body is not None else []
     command = ["gh", "api", *body_flags, *args]
+    body = json.dumps(input_body) if input_body is not None else None
+    if deadline is not None:
+        # Process creation and reaping remain outside the subprocess timeout.
+        left = deadline - clock()
+        if left <= 0:
+            raise LedgerProposalError(
+                f"ran out of the {LEDGER_CURATION_ISSUE_SECONDS:g} s allowed for "
+                "filing the ledger curation issue"
+            )
+        timeout = left if timeout is None else min(timeout, left)
     try:
         completed = subprocess.run(
             command,
-            input=json.dumps(input_body) if input_body is not None else None,
+            input=body,
             capture_output=True,
             text=True,
             timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(
+        raise GhApiTimeout(
             f"gh api {' '.join(args)} timed out after {timeout:g} s"
         ) from exc
     if completed.returncode != 0:
@@ -16041,23 +16057,14 @@ def _proposal_curation_body(curation: CatalogCuration, policy: str) -> str:
 
 
 LEDGER_CURATION_ISSUE_MAX_PAGES = 10
-# The wall-clock budget for filing one curation issue, every page read and
-# the post included. Filing is best effort and comes after the rows have
-# merged, so a stalled GitHub API must not hold the run that still has to
-# publish them.
+# One filing budget covers every lookup page and the POST. The red-base
+# report files before a proposal is opened. The merge report files after
+# the rows have merged.
 LEDGER_CURATION_ISSUE_SECONDS = 120.0
 
 
-def _issue_call_timeout(deadline: float, clock: Callable[[], float]) -> float:
-    """What the filing budget has left for the next API call; raises once it
-    is spent, so no call starts past the deadline."""
-    left = deadline - clock()
-    if left <= 0:
-        raise LedgerProposalError(
-            f"ran out of the {LEDGER_CURATION_ISSUE_SECONDS:g} s allowed for "
-            "filing the ledger curation issue"
-        )
-    return left
+class LedgerCurationUnconfirmed(LedgerProposalError):  # noqa: N818
+    """GitHub may have created the issue or comment before gh timed out."""
 
 
 def _open_ledger_curation_issue(
@@ -16069,7 +16076,8 @@ def _open_ledger_curation_issue(
         issues = json.loads(
             _gh_api(
                 f"repos/{repo}/issues?state=open&per_page=100&page={page}",
-                timeout=_issue_call_timeout(deadline, clock),
+                deadline=deadline,
+                clock=clock,
             )
         )
         if type(issues) is not list:
@@ -16092,32 +16100,38 @@ def _open_ledger_curation_issue(
 def _file_ledger_curation_issue(
     repo: str, body: str, *, clock: Callable[[], float] = time.monotonic
 ) -> str:
-    """Comment on the open curation issue, or open one; returns its URL.
+    """Comment on the open curation issue or open one and return its URL.
 
-    Every API call is bounded by what is left of one
-    LEDGER_CURATION_ISSUE_SECONDS deadline, so filing ends by then whatever
-    the API does; a call that runs out raises, and callers report it.
+    The lookup and a single POST share one deadline. A timed-out POST may
+    have taken effect, so report it as unconfirmed without retrying.
     """
     deadline = clock() + LEDGER_CURATION_ISSUE_SECONDS
     issue = _open_ledger_curation_issue(repo, deadline=deadline, clock=clock)
-    if issue is not None:
-        _gh_api(
-            "-X",
-            "POST",
-            f"repos/{repo}/issues/{issue['number']}/comments",
-            input_body={"body": body},
-            timeout=_issue_call_timeout(deadline, clock),
-        )
-        return str(issue.get("html_url") or f"{repo}#{issue['number']}")
-    created = json.loads(
-        _gh_api(
+    try:
+        if issue is not None:
+            _gh_api(
+                "-X",
+                "POST",
+                f"repos/{repo}/issues/{issue['number']}/comments",
+                input_body={"body": body},
+                deadline=deadline,
+                clock=clock,
+            )
+            return str(issue.get("html_url") or f"{repo}#{issue['number']}")
+        response = _gh_api(
             "-X",
             "POST",
             f"repos/{repo}/issues",
             input_body={"title": LEDGER_CURATION_ISSUE_TITLE, "body": body},
-            timeout=_issue_call_timeout(deadline, clock),
+            deadline=deadline,
+            clock=clock,
         )
-    )
+    except GhApiTimeout as exc:
+        raise LedgerCurationUnconfirmed(
+            f"{exc}. GitHub may have applied the POST. Check the open issue "
+            f'in {repo} titled "{LEDGER_CURATION_ISSUE_TITLE}".'
+        ) from exc
+    created = json.loads(response)
     if type(created) is not dict:
         raise LedgerProposalError("GitHub did not return the created issue")
     return str(created.get("html_url") or created.get("number"))
@@ -16140,9 +16154,9 @@ def report_arch_checks_at_merge(
     was awaited, but a red verdict leaves the ledger branch red for every
     other pull request until a curator acts, so it is filed as a Chronicle
     issue naming what the dry run expects a curator to do; so is a missing
-    verdict when the dry run predicts red. Never raises, and filing gives up
-    after LEDGER_CURATION_ISSUE_SECONDS: the rows are already merged and
-    must still be published.
+    verdict when the dry run predicts red. Filing is best effort with a
+    budget of LEDGER_CURATION_ISSUE_SECONDS because the merged rows must
+    still be published.
     """
     print(
         f"ARCH CHECKS {state.upper()} AT MERGE: {repo}#{pr_number} merged at "
@@ -16174,6 +16188,8 @@ def report_arch_checks_at_merge(
         lines += [f"- {line}" for line in curation.notes]
     try:
         where = _file_ledger_curation_issue(repo, "\n".join(lines), clock=clock)
+    except LedgerCurationUnconfirmed as exc:
+        print(f"  ledger curation issue filing unconfirmed: {exc}")
     except Exception as exc:  # noqa: BLE001 - reporting must not fail the run
         print(f"  could not file the ledger curation issue: {exc}")
     else:
@@ -16189,8 +16205,8 @@ def report_red_ledger_base(
     checks. A red one means curation is owed from an earlier change (an
     append merged before Arch checks reported, a hand merge, a broken
     base), so it is filed with the same issue as a red merge. Returns the
-    state; never raises, and never holds the append: the read and the
-    filing each run against a deadline.
+    state. The check-runs read and issue filing are each bounded, so the
+    append can wait up to both bounds before the proposal opens.
     """
     try:
         runs = read_check_runs(
@@ -16220,6 +16236,8 @@ def report_red_ledger_base(
             "into the branch fails Arch checks until it is curated.",
             clock=clock,
         )
+    except LedgerCurationUnconfirmed as exc:
+        print(f"  ledger curation issue filing unconfirmed: {exc}")
     except Exception as exc:  # noqa: BLE001 - reporting must not fail the run
         print(f"  could not file the ledger curation issue: {exc}")
     else:
