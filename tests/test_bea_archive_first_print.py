@@ -13,8 +13,8 @@ Invariants these tests hold the leg to:
   workbook's last modification to that UTC day. Anything else refuses, except
   a transport failure or a quarter the index does not list yet, which defer.
 - No input bytes raise: every malformed index or workbook is a refusal.
-- A run's append gate accepts both cells in either writer mode. In base units
-  the ledger stores exactly the printed dollars, with the pair the leg read.
+- A run's append gate accepts both cells. The ledger stores exactly the
+  printed dollars in base units, with the pair the leg read.
 """
 
 from __future__ import annotations
@@ -1058,13 +1058,12 @@ def _rows_a_run_would_append(
     return list(zip(rows, captures, strict=True))
 
 
-@pytest.mark.parametrize("base_units", [False, True])
-def test_the_append_gate_accepts_both_archive_rows_in_either_writer_mode(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, base_units: bool
+def test_the_append_gate_accepts_both_archive_rows(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``--dry-run`` stops before the append gate, so this carries what a dry
-    run resolved through it: the contract check, the base-unit writer and the
-    response archive."""
+    run resolved through it: the contract check, the base-unit writer (every
+    run writes base units) and the response archive."""
     registrations = [_registration(NONRES), _registration(RD)]
     resolved = _rows_a_run_would_append(monkeypatch, registrations)
     monkeypatch.setattr(resolve_pending, "ROOT", tmp_path)
@@ -1088,7 +1087,6 @@ def test_the_append_gate_accepts_both_archive_rows_in_either_writer_mode(
             ledger_repo_sha="b" * 40,
             target_contracts=contracts,
             extension="json",
-            base_units=base_units,
         )
 
         projection = attached["sourceBindingProjection"]
@@ -1105,12 +1103,7 @@ def test_the_append_gate_accepts_both_archive_rows_in_either_writer_mode(
             == resolve_pending.assertion_version(attached)["id"]
         )
         resolve_pending.check_recorded_pair(attached)
-        if base_units:
-            assert attached["value"] == dollars and type(attached["value"]) is int
-            assert attached["measure"]["unit"] == projection["unit"] == "usd"
-            assert attached["source"]["recorded_value"] == recorded
-            assert attached["source"]["recorded_unit"] == "usd_billions"
-        else:
-            assert attached["value"] == recorded
-            assert attached["measure"]["unit"] == projection["unit"] == "usd_billions"
-            assert "recorded_value" not in attached["source"]
+        assert attached["value"] == dollars and type(attached["value"]) is int
+        assert attached["measure"]["unit"] == projection["unit"] == "usd"
+        assert attached["source"]["recorded_value"] == recorded
+        assert attached["source"]["recorded_unit"] == "usd_billions"
