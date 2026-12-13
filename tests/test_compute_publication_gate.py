@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 import importlib
 import json
 import math
@@ -232,20 +233,63 @@ def _bill_rows():
     for path in sorted((ROOT / "bills").glob("*.json")):
         if path.name.endswith(".mapped.json"):
             continue
-        bill = json.loads(path.read_text(encoding="utf-8"))
+        bill = json.loads(path.read_text(encoding="utf-8"), parse_constant=attach._refuse_constant)
         for index, provision in enumerate(bill.get("provisions", [])):
             if provision.get("compute"):
                 yield path.stem, index, provision["compute"]
 
 
-def test_every_committed_compute_row_is_a_registered_row():
+def test_every_committed_compute_row_is_a_registered_verified_row():
+    # r5 review (GG1, TC5): `==` let True stand for 1, and the registry copy was
+    # verified, not the bill's own rows. The committed rows are now compared
+    # type-strictly and verified themselves.
     seen = list(_bill_rows())
     assert seen, "expected at least the S.3596 compute row"
     for slug, index, rows in seen:
         assert (slug, index) in attach.ROWS, f"{slug}[{index}] compute rows bypass the registry"
-        assert rows == attach.ROWS[(slug, index)], (
+        assert attach._json_same(rows, attach.ROWS[(slug, index)]), (
             f"{slug}[{index}] differs from its registry rows — rows reach bills/*.json "
             "only through scripts/tools/attach_compute.py")
+        for i, row in enumerate(rows):
+            attach._row_shape(f"{slug}[{index}] row {i}", row)
+        attach._check_certification_claims(rows)
+        attach._verify_against_artifacts(slug, index, rows)
+
+
+def test_compute_edit_records_chain_to_the_committed_bill():
+    # Every hand-reviewed compute edit is recorded; the latest record must name
+    # the bill as committed and the binding that pins it.
+    for slug in sorted({slug for slug, _ in attach.ROWS}):
+        folder = ROOT / "bills" / "provenance" / slug
+        found = [json.loads(f.read_text(encoding="utf-8")) for f in folder.glob("compute-*.json")]
+        assert found and all(r["schemaVersion"] == "thesis_bill_compute_edit_v1" for r in found)
+        for r in found:
+            assert r["bindingUpdated"]["from"] == r["previousBill"]["sha256"]
+        # Order by the sha chain itself (several records can share a date): one
+        # record starts from a bill no other record produced, and each next one
+        # starts where the last ended.
+        produced = {r["editedBill"]["sha256"] for r in found}
+        records = [r for r in found if r["previousBill"]["sha256"] not in produced]
+        assert len(records) == 1, "the compute edit records do not form one chain"
+        while len(records) < len(found):
+            following = [r for r in found if r["previousBill"]["sha256"] == records[-1]["editedBill"]["sha256"]]
+            assert len(following) == 1, "the compute edit records do not form one chain"
+            records.append(following[0])
+        sha = hashlib.sha256((ROOT / "bills" / f"{slug}.json").read_bytes()).hexdigest()
+        bindings = json.loads((ROOT / "scripts" / "bill_forecast_bindings.json").read_text(encoding="utf-8"))
+        assert records[-1]["editedBill"]["sha256"] == records[-1]["bindingUpdated"]["to"] == sha
+        assert bindings["bills"][slug]["artifactSha256"] == sha
+
+
+@pytest.mark.parametrize("swap", [
+    lambda r: r["certification"].__setitem__("certified", 1),
+    lambda r: r["reform"]["gov.irs.credits.ctc.refundable.phase_in.threshold"].__setitem__(
+        "2026-01-01.2100-12-31", False),
+], ids=["certified-as-int", "reform-value-as-bool"])
+def test_committed_row_identity_is_type_strict(swap):
+    rows = _mutated(swap)
+    assert rows == attach.ROWS[KEY]  # Python's == cannot see it
+    assert not attach._json_same(rows, attach.ROWS[KEY])
 
 
 @pytest.mark.parametrize("key", sorted(attach.ROWS), ids=lambda k: f"{k[0]}[{k[1]}]")
@@ -256,9 +300,9 @@ def test_registry_rows_verify_against_their_run_artifacts(key):
 
 
 def test_s3596_row_is_certified_at_exact_runtime_and_held_for_the_bills_text():
-    # S.3596 §2 sets the threshold to $1; both archived runs priced $0. Every
-    # family whose phase-in binds gets $0.15 less under $1 ($0.60 against $0.45
-    # at $4 of earnings), so the proxy is not the bill and may not publish.
+    # S.3596 §2 sets the threshold to $1; both archived runs priced $0. A family
+    # whose phase-in binds gets up to $0.15 less under $1 ($0.60 against $0.45 at
+    # $4 of earnings), so the proxy is not the bill and may not publish.
     (row,) = attach.ROWS[("s3596-119", 0)]
     assert row["publication_hold"] == "reform_mismatch"
     assert not attach.publishable_compute_row(row)
@@ -315,6 +359,7 @@ def test_certified_row_without_grounding_is_refused(monkeypatch):
     rows = copy.deepcopy(attach.ROWS[("s3596-119", 0)])
     rows[0]["budgetary_impact"] = -1e15
     monkeypatch.setitem(attach.ROWS, key, rows)
+    monkeypatch.setitem(attach.STATUTE, key, attach.STATUTE[("s3596-119", 0)])
     attach._check_certification_claims(rows)  # internally consistent, so this passes
     with pytest.raises(SystemExit, match="no run artifacts ground it"):
         attach._verify_against_artifacts(*key, rows)
@@ -471,6 +516,13 @@ CROSS_RUN = {
         r"sweep 2029 budgetary_impact .* != its tax_revenue_impact - benefit_spending_impact"),
     "sweep-unrecorded-field": (_only("sweep", lambda w: w["years"][2].__setitem__("note", "x")),
                                r"sweep 2028 entry carries .* not the recorded fields"),
+    # r5 review GG8: fields outside the row's year and the tax/benefit pair went unchecked.
+    "sweep-other-year-infinite-state-tax": (_only("sweep", lambda w: w["years"][4].__setitem__(
+        "state_tax_revenue_impact", math.inf)), r"sweep 2030 carries a field that is not a finite number"),
+    "sweep-other-year-boolean-poverty": (_only("sweep", lambda w: w["years"][5].__setitem__(
+        "child_poverty_reform", True)), r"sweep 2031 carries a field that is not a finite number"),
+    "sweep-other-year-nan-baseline": (_only("sweep", lambda w: w["years"][7].__setitem__(
+        "child_poverty_baseline", math.nan)), r"sweep 2033 carries a field that is not a finite number"),
 }
 
 KEY = ("s3596-119", 0)
@@ -560,6 +612,13 @@ def _unchecked(which, path):
     return head == "years" and path[1] != 0 and path[2] in _SWEEP_OTHER_YEAR_ONLY
 
 
+def _unshaped(which, path, value):
+    """An unchecked sweep field must still be a finite number: every year entry
+    carries only figures, so a string, infinity or NaN refuses wherever it sits."""
+    return (which == "sweep" and path[0] == "years" and path[2] in attach.SWEEP_YEAR_FIELDS
+            and not attach._is_figure(value))
+
+
 def _leaves(obj, path=()):
     if isinstance(obj, dict) and obj:
         for key, value in obj.items():
@@ -622,7 +681,7 @@ def test_every_field_is_checked_or_declared_unchecked(monkeypatch, tmp_path, cap
             for variant in _variants(value):
                 data, r = copy.deepcopy((base, row))
                 _set(r if which == "row" else data[which], path, variant)
-                want = "attached" if _unchecked(which, path) else "refused"
+                want = "attached" if _unchecked(which, path) and not _unshaped(which, path, variant) else "refused"
                 got = verdict(data, r)
                 tried += 1
                 if got != want:
@@ -682,6 +741,7 @@ def test_uncertified_rows_may_attach_and_are_withheld(tmp_path, monkeypatch):
     (bills / "x.json").write_text(json.dumps({"provisions": [{"title": "s"}]}))
     monkeypatch.setattr(attach, "BILLS_DIR", bills)
     row = copy.deepcopy(CASES[0]["row"])
+    monkeypatch.setitem(attach.STATUTE, ("x", 0), copy.deepcopy(row["reform"]))
     row["certification"]["certified"] = False
     row["certification"]["warning"] = "UNCERTIFIED PAIRING: test"
     attach.attach("x", 0, [row])
@@ -707,10 +767,23 @@ def _statutory_row(hold=None):
 def test_a_proxy_row_without_its_hold_is_refused():
     rows = _mutated(lambda r: r.pop("publication_hold"))
     assert attach.publishable_compute_row(rows[0])  # it would publish the proxy
-    with pytest.raises(SystemExit, match=r"would publish reform .* not the bill's"):
+    with pytest.raises(SystemExit, match=r"prices reform .* not the bill's"):
         attach._verify_against_artifacts(*KEY, rows)
-    with pytest.raises(SystemExit, match=r"would publish reform .* not the bill's"):
+    with pytest.raises(SystemExit, match=r"prices reform .* not the bill's"):
         attach._verify_against_artifacts(*KEY, _mutated(lambda r: r.__setitem__("publication_hold", None)))
+
+
+def test_an_uncertified_proxy_needs_its_hold_too():
+    # r5 review (SD2, GG3, TC4): the check sat behind `publishable`, so an
+    # uncertified proxy attached unheld and would publish once certified.
+    row = _statutory_row()
+    row["reform"] = copy.deepcopy(REFORM)
+    row["certification"]["certified"] = False
+    assert not attach.publishable_compute_row(row)
+    with pytest.raises(SystemExit, match=r"prices reform .* not the bill's"):
+        attach._reform_is_the_bill("row", STATUTE, row)
+    row["publication_hold"] = "reform_mismatch"
+    attach._reform_is_the_bill("row", STATUTE, row)
 
 
 @pytest.mark.parametrize("hold", ["under review", "", 1, True, ["reform_mismatch"]])
@@ -737,10 +810,12 @@ def test_the_bills_own_reform_may_publish_and_a_proxy_may_not():
             attach._reform_is_the_bill("row", STATUTE, row)
 
 
-def test_a_publishable_row_needs_a_registered_statute():
-    with pytest.raises(SystemExit, match="no statutory reform is registered"):
-        attach._reform_is_the_bill("row", None, _statutory_row())
-    attach._reform_is_the_bill("row", None, _statutory_row("reform_mismatch"))  # held: may attach
+def test_every_row_needs_a_registered_statute():
+    for row in (_statutory_row(), _statutory_row("reform_mismatch")):
+        for certified in (True, False):
+            row["certification"]["certified"] = certified
+            with pytest.raises(SystemExit, match="no statutory reform is registered"):
+                attach._reform_is_the_bill("row", None, row)
 
 
 def test_held_rows_attach_and_are_withheld(tmp_path, monkeypatch, capsys):
@@ -748,7 +823,9 @@ def test_held_rows_attach_and_are_withheld(tmp_path, monkeypatch, capsys):
     bills.mkdir()
     (bills / "x.json").write_text(json.dumps({"provisions": [{"title": "s"}]}))
     monkeypatch.setattr(attach, "BILLS_DIR", bills)
+    monkeypatch.setitem(attach.STATUTE, ("x", 0), copy.deepcopy(STATUTE))
     row = copy.deepcopy(CASES[0]["row"])
+    assert row["reform"] == REFORM != STATUTE
     row["publication_hold"] = "reform_mismatch"
     # A hold excuses nothing: a held row that claims certification must still be grounded.
     with pytest.raises(SystemExit, match="no run artifacts ground it"):
@@ -761,8 +838,140 @@ def test_held_rows_attach_and_are_withheld(tmp_path, monkeypatch, capsys):
     assert "publication hold" in capsys.readouterr().err
     certified = copy.deepcopy(CASES[0]["row"])
     certified["publication_hold"] = None
-    with pytest.raises(SystemExit, match="no statutory reform is registered"):
+    with pytest.raises(SystemExit, match=r"prices reform .* not the bill's"):
         attach.attach("x", 0, [certified])
+    monkeypatch.delitem(attach.STATUTE, ("x", 0))
+    with pytest.raises(SystemExit, match="no statutory reform is registered"):
+        attach.attach("x", 0, [row])
+
+
+# --------------------------------------------------------------------------- #
+# what a card may show, and what attach may write (r5 review: GG2, GG4, GG7,   #
+# TC1): fixed shapes, one identity, finite numbers, strict JSON                #
+# --------------------------------------------------------------------------- #
+SHAPES = FIXTURE_DATA["shape_grid"]
+
+
+def test_shapes_match_the_shared_grid():
+    # The site suite walks the same grid (compute-card.test.tsx).
+    for field in ("model", "pe_us_version", "engine", "dataset"):
+        for value in SHAPES[field]["ok"]:
+            assert attach._shape_ok(field, value), (field, value)
+        for value in SHAPES[field]["bad"]:
+            assert not attach._shape_ok(field, value), (field, value)
+    for reform in SHAPES["reform"]["ok"]:
+        assert attach._is_parameter_reform(reform), reform
+    for reform in SHAPES["reform"]["bad"]:
+        assert not attach._is_parameter_reform(reform), reform
+    for value in (math.nan, math.inf, -math.inf):
+        assert not attach._is_parameter_reform({"gov.x.y": {"2026-01-01.2100-12-31": value}})
+    # Python's \d matches every Unicode digit; the shapes admit ASCII digits only.
+    assert not attach._shape_ok("pe_us_version", "1.764.\u0666")
+
+
+def _bill_dir(tmp_path, monkeypatch, compute=None, **provision):
+    bills = tmp_path / "bills"
+    bills.mkdir(exist_ok=True)
+    body = {"provisions": [{"title": "s", **provision, **({"compute": compute} if compute else {})}]}
+    (bills / "x.json").write_text(json.dumps(body), encoding="utf-8")
+    monkeypatch.setattr(attach, "BILLS_DIR", bills)
+    monkeypatch.setitem(attach.STATUTE, ("x", 0), copy.deepcopy(STATUTE))
+    return bills / "x.json"
+
+
+def _withheld_row(**changes):
+    row = _statutory_row()
+    row["certification"]["certified"] = False
+    row["certification"]["warning"] = "UNCERTIFIED PAIRING: test"
+    row.update(changes)
+    return row
+
+
+@pytest.mark.parametrize("change, refusal", [
+    ({"reform": {"budgetary_impact": -1826050568.8}}, "is not a parameter reform"),
+    ({"reform": {"gov.irs.credits.ctc.refundable.phase_in.threshold": {
+        "2026-01-01.2100-12-31": "-$1.83B"}}}, "is not a parameter reform"),
+    ({"model": "policyengine-us -$1.83B"}, "model .* is not in the shape"),
+    ({"engine": "modal, 6.5% gain"}, "engine .* is not in the shape"),
+    ({"dataset": "populace -$17.1B"}, "dataset .* is not in the shape"),
+    ({"pe_us_version": "1.83"}, "pe_us_version .* is not in the shape"),
+], ids=["result-as-reform", "text-in-reform", "model", "engine", "dataset", "version"])
+def test_attach_refuses_a_row_out_of_shape(tmp_path, monkeypatch, change, refusal):
+    path = _bill_dir(tmp_path, monkeypatch)
+    before = path.read_bytes()
+    with pytest.raises(SystemExit, match=refusal):
+        attach.attach("x", 0, [_withheld_row(**change)])
+    assert path.read_bytes() == before
+
+
+def test_attach_refuses_a_non_boolean_certified(tmp_path, monkeypatch):
+    path = _bill_dir(tmp_path, monkeypatch)
+    row = _withheld_row()
+    row["certification"]["certified"] = 0
+    with pytest.raises(SystemExit, match="JSON-boolean certified"):
+        attach.attach("x", 0, [row])
+    assert "compute" not in json.loads(path.read_text())["provisions"][0]
+
+
+def test_reattach_replaces_a_row_whose_reform_is_spelled_differently(tmp_path, monkeypatch):
+    # r5 review GG4: 1.0 and 1 are one JSON number to _json_same but two keys to
+    # _row_key, so a reattach kept the old row beside the new one.
+    old = _withheld_row()
+    old["reform"] = {"gov.irs.credits.ctc.refundable.phase_in.threshold": {"2026-01-01.2100-12-31": 1.0}}
+    path = _bill_dir(tmp_path, monkeypatch, compute=[old])
+    new = _withheld_row(note="re-run")
+    attach.attach("x", 0, [new])
+    stored = json.loads(path.read_text())["provisions"][0]["compute"]
+    assert stored == [new]
+    assert attach._row_key(old) == attach._row_key(new)
+    # A boolean is never a number, here as in _json_same.
+    flag = _withheld_row(reform={"gov.x.y": {"2026-01-01.2100-12-31": True}})
+    assert attach._row_key(flag) != attach._row_key(_withheld_row(reform={"gov.x.y": {"2026-01-01.2100-12-31": 1}}))
+
+
+def test_attach_verifies_the_rows_it_keeps(tmp_path, monkeypatch):
+    # r5 review GG4: only the submitted rows were verified; a retained row that
+    # claims certification without grounding now refuses the write.
+    kept = _statutory_row()
+    kept["year"] = 2027
+    path = _bill_dir(tmp_path, monkeypatch, compute=[kept])
+    before = path.read_bytes()
+    with pytest.raises(SystemExit, match="no run artifacts ground it"):
+        attach.attach("x", 0, [_withheld_row()])
+    assert path.read_bytes() == before
+    unheld_proxy = _withheld_row(reform=copy.deepcopy(REFORM), year=2027)
+    path = _bill_dir(tmp_path, monkeypatch, compute=[unheld_proxy])
+    with pytest.raises(SystemExit, match=r"prices reform .* not the bill's"):
+        attach.attach("x", 0, [_withheld_row()])
+
+
+@pytest.mark.parametrize("literal, refusal", [
+    ("1e309", "carries non-finite numbers"),
+    ("-1e309", "carries non-finite numbers"),
+    ("NaN", "NaN is not JSON"),
+    ("Infinity", "Infinity is not JSON"),
+    ("-Infinity", "-Infinity is not JSON"),
+])
+def test_attach_never_writes_a_non_finite_number(tmp_path, monkeypatch, literal, refusal):
+    # r5 review GG7: 1e309 is valid JSON syntax, parses to inf, and was written
+    # back as `Infinity`, which the site's loader cannot parse.
+    path = _bill_dir(tmp_path, monkeypatch)
+    before = path.read_bytes()
+    row_file = tmp_path / "row.json"
+    row_file.write_text(json.dumps(_withheld_row(budgetary_impact=123.0)).replace("123.0", literal),
+                        encoding="utf-8")
+    with pytest.raises(SystemExit, match=refusal):
+        attach.main(["x", "--row", str(row_file)])
+    assert path.read_bytes() == before
+
+
+def test_attach_writes_nothing_when_the_bill_would_not_serialize(tmp_path, monkeypatch):
+    path = _bill_dir(tmp_path, monkeypatch)
+    path.write_text(path.read_text().replace('"title": "s"', '"title": "s", "weight": 1e309'))
+    before = path.read_bytes()
+    with pytest.raises(SystemExit, match="would not serialize as strict JSON"):
+        attach.attach("x", 0, [_withheld_row()])
+    assert path.read_bytes() == before
 
 
 # --------------------------------------------------------------------------- #
@@ -968,7 +1177,7 @@ def test_driver_prices_the_bills_text_and_keeps_the_archived_proxy_apart():
 
 @pytest.mark.parametrize("change", [
     lambda r: r["budget"].__setitem__("budgetary_impact", r["budget"]["budgetary_impact"] + 0.01),
-    lambda r: r["poverty"]["child"].__setitem__("pct_change", r["poverty"]["child"]["pct_change"] * (1 + 1e-15)),
+    lambda r: r["poverty"]["child"].__setitem__("pct_change", math.nextafter(r["poverty"]["child"]["pct_change"], math.inf)),
     lambda r: r.__setitem__("year", float(r["year"])),
     lambda r: r.__setitem__("pe_us_version", "1.764.7"),
     lambda r: r.__setitem__("extra", None),
@@ -985,7 +1194,7 @@ def test_an_image_that_does_not_reproduce_the_archive_records_nothing(tmp_path, 
     recorded = []
 
     def run(proxy):
-        ns = _driver("_reproduces_archive", "main", _wrapper=lambda: pe, _preflight=lambda *a: None,
+        ns = _driver("_measured", "_reproduces_archive", "main", _wrapper=lambda: pe, _preflight=lambda *a: None,
                      _out_dir=lambda: tmp_path, print=lambda *a, **k: None,
                      economy=SimpleNamespace(map=lambda *a: iter([proxy, copy.deepcopy(statutory)])),
                      _record=lambda _pe, result, _p, reform, year: recorded.append((reform, year)) or {})
@@ -1013,3 +1222,77 @@ def test_an_image_that_does_not_reproduce_the_archive_records_nothing(tmp_path, 
     with pytest.raises(SystemExit, match="does not reproduce the archived run"):
         ns["sweep"]()
     assert not (tmp_path / "buildP-statutory-sweep-2026-2035.json").exists()
+
+
+def test_a_perfect_reproduction_with_integer_decile_keys_passes():
+    # r5 review (SD1, TC2): the container returns int decile keys; the archive,
+    # read from JSON, has "1".."10". A perfect reproduction must pass.
+    check = _driver("_reproduces_archive")["_reproduces_archive"]
+    archived = _committed_economy()
+    native = copy.deepcopy(archived)
+    for table in ("average", "relative"):
+        native["decile"][table] = {int(k): v for k, v in native["decile"][table].items()}
+    assert list(native["decile"]["average"])[:2] == [1, 2]
+    check(native, archived)
+    native["decile"]["average"][10] = math.nextafter(native["decile"]["average"][10], math.inf)
+    with pytest.raises(SystemExit, match=r"decile\.average\.10"):
+        check(native, archived)
+
+
+def test_driver_refuses_unchecked_existence():
+    # r5 review SD6: checked_existence False passed _measured.
+    measured = _driver("_measured")["_measured"]
+    for value in (False, None, 1):
+        result = _committed_economy()
+        result["validation"]["checked_existence"] = value
+        with pytest.raises(SystemExit, match="did not check parameter existence"):
+            measured(result, REFORM, 2026)
+
+
+@pytest.mark.parametrize("entrypoint", ["main", "sweep"])
+def test_the_bills_run_must_share_the_reproduced_runs_stack(monkeypatch, tmp_path, entrypoint):
+    # r5 review SD6: the reproduction vouches for the image only if the bill's
+    # run measured the same stack and validation.
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(pe, "certified_stack", lambda build=None:
+                        {"policyengine-us": "1.764.6", "policyengine-core": "3.26.11"})
+
+    econ = _committed_economy()
+    (tmp_path / _driver_constant("ARCHIVED_ECONOMY")).write_text(json.dumps(econ), encoding="utf-8")
+
+    def statutory(year, source="policyengine-us@1.764.6"):
+        r = copy.deepcopy(econ)
+        r["reform"], r["year"] = copy.deepcopy(attach.STATUTE[KEY]), year
+        r["validation"]["param_source"] = source
+        return r
+
+    years = range(2026, 2027) if entrypoint == "main" else range(2026, 2036)
+    for source, refuses in (("policyengine-us@1.764.6", False), ("policyengine-us@1.764.7", True)):
+        responses = [copy.deepcopy(econ)] + [statutory(y, source if y == 2026 else
+                                                       "policyengine-us@1.764.6") for y in years]
+        ns = _driver("_measured", "_reproduces_archive", entrypoint, _wrapper=lambda: pe,
+                     _preflight=lambda *a: None, _out_dir=lambda: tmp_path, print=lambda *a, **k: None,
+                     economy=SimpleNamespace(map=lambda *a: iter(list(responses))),
+                     _record=lambda *a: {})
+        if refuses:
+            with pytest.raises(SystemExit, match="measured different stacks|disagree on their measured stack"):
+                ns[entrypoint]()
+        else:
+            ns[entrypoint]()
+
+
+def test_economy_prices_and_validates_the_reform_it_was_given():
+    # r5 review TC11: a mutant building Reform.from_dict(ARCHIVED_PROXY) survived.
+    fn = _function("economy")
+    assert [a.arg for a in fn.args.args] == ["reform", "year"]
+    for name in ("validate_reform", "from_dict"):
+        calls = [c for c in _calls(fn) if _call_name(c) == name]
+        assert calls, name
+        for call in calls:
+            assert isinstance(call.args[0], ast.Name) and call.args[0].id == "reform", ast.unparse(call)
+    assert not [n for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+                and n.id in {"reform", "year"}]
+    used = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+    assert not used & {"STRONGER_START", "ARCHIVED_PROXY"}
+

@@ -197,6 +197,13 @@ def _with(model=None, core=None, drop_core=False):
     return manifest
 
 
+def _with_member(constant: str) -> bytes:
+    """Build P's manifest, otherwise genuine, with one unused member set to a
+    non-JSON constant."""
+    import json as _json
+    return _json.dumps(BUILD_P_MANIFEST | PROBE_ID)[:-1].encode() + f', "unused": {constant}}}'.encode()
+
+
 REFUSED_MANIFESTS = {
     # The review's two counterexamples.
     "core range admits any core": _with(core=[{"name": "policyengine-core",
@@ -238,6 +245,8 @@ REFUSED_MANIFESTS = {
     "manifest repeats a nested key": (
         b'{"build": {"build_id": "other", "build_id": "probe"},'
         b' "compatible_model_packages": [{"name": "policyengine-us", "specifier": "==1.764.6"}]}'),
+    # r5 review (SD5, GG6, TC3): Python's json accepts these three extensions.
+    **{f"manifest carries {name}": _with_member(name) for name in ("NaN", "Infinity", "-Infinity")},
 }
 
 
@@ -281,9 +290,15 @@ def test_manifest_refusals_name_their_reason(monkeypatch):
             (REFUSED_MANIFESTS["manifest repeats a key"],
              "manifest repeats the key 'compatible_model_packages'"),
             (REFUSED_MANIFESTS["manifest unreachable"], "unreachable (OSError)"),
-            (REFUSED_MANIFESTS["manifest is not JSON"], "manifest is not JSON")):
+            (REFUSED_MANIFESTS["manifest is not JSON"], "manifest is not JSON"),
+            (REFUSED_MANIFESTS["manifest carries NaN"], "manifest carries NaN, which is not JSON"),
+            (REFUSED_MANIFESTS["manifest carries Infinity"], "manifest carries Infinity"),
+            (REFUSED_MANIFESTS["manifest carries -Infinity"], "manifest carries -Infinity")):
         _serve_manifest(monkeypatch, manifest)
         assert reason in _note()["warning"]
+    # The same manifest without the constant certifies.
+    _serve_manifest(monkeypatch, _with_member("null"))
+    assert _note()["certified"] is True
 
 
 def test_manifest_is_read_at_the_builds_own_revision(monkeypatch):

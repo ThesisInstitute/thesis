@@ -144,6 +144,16 @@ must be seeded null (`"refundable_ctc": {"2026": null}`), which the test does.
 
 ## 7. Full build-P run — VERIFIED (Modal, certified stack, 2026-07-31 11:27)
 
+*Note 2026-12-13:* §7 and §7a are the first captures of 2026-07-31. The
+committed artifacts, reproduced exactly on 2026-10-22 (§8), use the federal
+aggregation, with state income tax reported separately, and read −$1,826,050,568.80
+for 2026 and −$17,069,142,980.93 over ten years, with the per-year cost peaking
+at $1.86B (2027) and falling to $1.52B (2035). In them the household
+net-income delta exceeds the federal revenue loss by $345,773.50, of which
+$345,196.75 is the state income-tax loss, leaving $576.74 that neither
+accounts for; the "~$400" agreement below compares the earlier capture's
+figures. All of these price the $0 proxy and are held (§8b).
+
 The Modal run completed (`✓ App completed`, run
 `https://modal.com/apps/policyengine/main/ap-h8MkCPV0VxseeURiPlckQE`); artifact:
 `bills/stronger-start-working-families-act/buildP-economy-2026.json`. Verbatim
@@ -293,7 +303,7 @@ uncertified run is inadmissible for a published number.
    require every committed bill row to be a registered, verified row.
 4. **The manifest is parsed strictly** (Sol review r1 of #392; hunt r3). It is
    read at the build's own revision, not `main`, must declare that build, and
-   may not repeat a key. A core range, a malformed list, an explicit `null`, a
+   may not repeat a key or carry `NaN`, `Infinity` or `-Infinity`. A core range, a malformed list, an explicit `null`, a
    duplicate entry or another package's entry refuses certification instead of
    reading as "no constraint"; package names are checked, not assumed;
    `certified_stack` returns a copy of its cache, and a failed fetch is retried
@@ -313,11 +323,12 @@ only now is it proven at exact runtime. Edit record:
 
 S.3596 §2 strikes "$3,000" in IRC §24(d)(1)(B)(i), inserts "$1", and strikes
 the §24(h)(6) $2,500 override, for taxable years beginning after 2025. Both
-build-P runs (2026-07-31 and 2026-10-22), the driver, `reform.json` and
-PolicyEngine policy 85587 priced a **$0** threshold. STAT-2 recorded the
-difference and called it economically identical. It is not: every family whose
-phase-in binds gets $0.15 less under $1 ($0.60 against $0.45 at $4 of
-earnings). The aggregate gap is between zero and $0.15 per such family, so the
+build-P runs (2026-07-31 and 2026-10-22), the driver and `reform.json` (until
+#392) and PolicyEngine policy 85587 priced a **$0** threshold. STAT-2 recorded
+the difference and called it economically identical. It is not: a family whose
+phase-in binds gets up to $0.15 less under $1 ($0.60 against $0.45 at $4 of
+earnings; less at either end of the phase-in, such as $0.075 at $0.50). The
+aggregate gap is between zero and $0.15 per such family, so the
 2026 figure (−$1,826.05M, about $1.05M from the −$1.83B rounding edge) cannot be
 shown unchanged by bound alone, and the bound says nothing about the poverty or
 people-gaining figures. Certification was never the issue: the runs are the
@@ -328,9 +339,11 @@ certified stack. The reform is.
    gates withhold any non-null hold, and the card shows a "publication hold"
    chip and the fixed reason "The modeled reform is not the bill's text."
 2. **The hold is enforced, not typed.** `STATUTE` in `attach_compute.py` holds
-   each provision's reform as its text encodes it. A row that would publish
-   must price exactly that reform; a held row must not; any other hold value is
-   refused. A provision with no `STATUTE` entry publishes nothing.
+   each provision's reform as its text encodes it. Every row, certified or not,
+   carries the hold exactly when its reform is not that entry; any other hold
+   value is refused; and no row attaches to a provision with no `STATUTE`
+   entry. `_assert_correctness.py` STAT-2 checks that `reform.json` is that
+   entry, and STAT-3 that the archived $0 row is held.
 3. **The driver prices the bill.** `modal_economy.py` now runs $1 and writes
    `buildP-statutory-*.json`, never over the archived proxy artifacts.
 4. **The certified stack is installable again.** PyPI no longer serves
@@ -338,7 +351,8 @@ certified stack. The reform is.
    `requirements-tax.txt` install commit `92e6052d`, whose `pyproject.toml`
    declares 1.764.6. Its dependencies are unpinned, so each driver entrypoint
    re-runs the archived $0 run in the same batch and records nothing unless it
-   equals `buildP-economy-2026.json` exactly.
+   equals `buildP-economy-2026.json` exactly, as written to JSON, and the
+   bill's run measured the same stack and validation.
 
 **Still not verified:** no $1 run exists yet. The held figures stay withheld
 until one reproduces the archive and replaces the row.

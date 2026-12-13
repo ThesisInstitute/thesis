@@ -12,13 +12,19 @@ import json
 import sys
 import urllib.request
 import warnings
+from pathlib import Path
 
 warnings.filterwarnings("ignore")
 sys.path.insert(0, "scripts/tools")
+import attach_compute as attach  # noqa: E402
 import policyengine as pe  # noqa: E402
 
-REFORM = {"gov.irs.credits.ctc.refundable.phase_in.threshold": {"2026-01-01.2100-12-31": 0}}
 PARAM = "gov.irs.credits.ctc.refundable.phase_in.threshold"
+# S.3596 as written ($1), read from the file the bill's runs use, never typed here.
+REFORM = json.loads(Path("bills/stronger-start-working-families-act/reform.json").read_text(encoding="utf-8"))
+STATUTE = attach.STATUTE[("s3596-119", 0)]
+# What the archived build-P runs priced: a $0 threshold, a proxy for the bill.
+ARCHIVED_PROXY = {PARAM: {"2026-01-01.2100-12-31": 0}}
 results = []
 
 
@@ -42,7 +48,7 @@ check("ENV", "record the installed policyengine-us version", installed is not No
 
 # -- B. parameter validation catches what the API silently accepts ------------
 v_ok = pe.validate_reform(REFORM)
-check("VAL-1", "the real Stronger Start reform validates", v_ok.ok,
+check("VAL-1", "the bill's reform as written (reform.json, $1) validates", v_ok.ok,
       f"ok={v_ok.ok}, source={v_ok.param_source}, problems={v_ok.problems}")
 
 v_bad = pe.validate_reform({"gov.irs.credits.ctc.made_up": {"2026": "lots"}})
@@ -103,9 +109,17 @@ try:
           baseline_val == 2500, f"param('2026-01-01') = {baseline_val}")
 except Exception as e:
     check("STAT-1", "PE baseline threshold is $2,500", False, f"error: {e}")
-check("STAT-2", "reform dict encodes threshold=0; statute says $1: a proxy, so its rows are held (audit 8b)",
-      REFORM[PARAM]["2026-01-01.2100-12-31"] == 0,
-      "bill S.3596 sec.2: strike '$3,000'->'$1' and remove sec.24(h)(6) $2,500 => $1; PE policy 85587 & reform.json use 0")
+check("STAT-2", "reform.json encodes the statute's $1 threshold and is the attach STATUTE entry (audit 8b)",
+      REFORM == STATUTE and REFORM[PARAM] == {"2026-01-01.2100-12-31": 1},
+      "bill S.3596 sec.2: strike '$3,000'->'$1' and remove sec.24(h)(6) $2,500 => $1; "
+      f"reform.json = {json.dumps(REFORM)}; STATUTE = {json.dumps(STATUTE)}")
+(held_row,) = attach.ROWS[("s3596-119", 0)]
+check("STAT-3", "the archived runs priced $0, a proxy, so their committed row is held (audit 8b)",
+      held_row["reform"] == ARCHIVED_PROXY != STATUTE
+      and held_row["publication_hold"] == "reform_mismatch"
+      and not attach.publishable_compute_row(held_row),
+      f"row reform = {json.dumps(held_row['reform'])}; hold = {held_row['publication_hold']!r}; "
+      "PE policy 85587 also prices 0")
 
 # -- summary ------------------------------------------------------------------
 n_pass = sum(1 for *_, ok, _ in [(r[0], r[1], r[2], r[3]) for r in results] if ok)

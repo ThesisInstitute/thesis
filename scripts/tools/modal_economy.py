@@ -261,6 +261,9 @@ def _measured(result: dict, reform: dict, year: int) -> tuple:
     if val.get("problems", []) != []:
         raise SystemExit(f"remote result's reform validation reported problems {val['problems']!r} "
                          "— refusing to record")
+    if val.get("checked_existence") is not True:
+        raise SystemExit("remote result's reform validation did not check parameter existence "
+                         "— refusing to record")
     return result["pe_us_version"], result["pe_core_version"], val["param_source"], val["checked_existence"]
 
 
@@ -268,7 +271,10 @@ def _reproduces_archive(result: dict, archived: dict) -> None:
     """The image must be the stack behind the archived run. Its model is built
     from source with unpinned dependencies, so before anything is recorded the
     archived run is repeated, and its result must equal the archived artifact
-    exactly (type-strict, every field): any difference means another stack."""
+    exactly (type-strict, every field): any difference means another stack.
+    The result is compared as it would be written: JSON has only string keys,
+    so the container's integer decile keys are the archive's "1".."10"."""
+    result = json.loads(json.dumps(result))
     def leaves(obj, path=()):
         if isinstance(obj, dict) and obj:
             for key, value in obj.items():
@@ -322,10 +328,14 @@ def main():
     pe = _wrapper()
     _preflight(pe, STRONGER_START)
     archived = json.loads((_out_dir() / ARCHIVED_ECONOMY).read_text(encoding="utf-8"))
-    proxy, result = economy.map([ARCHIVED_PROXY, STRONGER_START], [2026, 2026])
+    proxy, result = economy.map([ARCHIVED_PROXY, STRONGER_START], [archived["year"], 2026])
     print(json.dumps({"archived_run_repeated": proxy}, indent=2))
     print(json.dumps(result, indent=2))
     _reproduces_archive(proxy, archived)
+    # The reproduction vouches for the bill's run only if both ran on one stack.
+    if _measured(result, STRONGER_START, 2026) != _measured(proxy, ARCHIVED_PROXY, archived["year"]):
+        raise SystemExit("the bill's run and the reproduced archive run measured different stacks "
+                         "— recording nothing")
     block = _record(pe, result,
                     "Sec. 2 — strike refundable CTC earnings threshold ($2,500 -> $1)",
                     STRONGER_START, 2026)
@@ -349,7 +359,8 @@ def sweep(start: int = 2026, end: int = 2035):
     print(json.dumps({"archived_run_repeated": proxy}, indent=2))
     _reproduces_archive(proxy, archived)
     rows = []
-    provenance = set()
+    # The reproduced archive run's stack joins the set: every year must match it.
+    provenance = {_measured(proxy, ARCHIVED_PROXY, archived["year"])}
     for year, res in zip(years, results, strict=True):
         provenance.add(_measured(res, STRONGER_START, year))
         rows.append({

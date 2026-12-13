@@ -133,11 +133,24 @@ def _refuse_duplicate_keys(pairs: list) -> dict:
     return out
 
 
+class _NotJsonConstant(ValueError):
+    pass
+
+
+def _refuse_constant(name: str):
+    """json parse_constant: NaN, Infinity and -Infinity are Python extensions,
+    not JSON, so a manifest carrying one certifies nothing."""
+    raise _NotJsonConstant(name)
+
+
 def _parse_manifest(raw: bytes) -> tuple[Any, Optional[str]]:
     try:
-        return json.loads(raw, object_pairs_hook=_refuse_duplicate_keys), None
+        return json.loads(raw, object_pairs_hook=_refuse_duplicate_keys,
+                          parse_constant=_refuse_constant), None
     except _DuplicateKey as e:
         return None, f"manifest repeats the key {e.args[0]!r}"
+    except _NotJsonConstant as e:
+        return None, f"manifest carries {e.args[0]}, which is not JSON"
     except ValueError as e:  # not JSON (an HTML error page, a truncated body)
         return None, f"manifest is not JSON ({type(e).__name__})"
 

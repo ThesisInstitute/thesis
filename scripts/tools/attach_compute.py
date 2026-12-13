@@ -28,10 +28,16 @@ POLICYENGINE.md §0.2), but a row that claims `certified: true` without
 grounded, consistent provenance is refused.
 
 Certification does not make a row publishable for its bill: the run must also
-price the bill's own reform, registered in STATUTE. A row that priced a proxy
-carries `publication_hold: "reform_mismatch"` and the page withholds it; a
-publishable row whose reform is not the statute's, a hold on a row that does
-price the statute, and any other hold value are refused.
+price the bill's own reform, registered in STATUTE. Every row's provision must
+have a STATUTE entry, and a row carries `publication_hold: "reform_mismatch"`
+exactly when its reform is not that entry, certified or not; the page withholds
+any held row. Any other hold value is refused.
+
+Every row, grounded or not, must also have the shapes the page renders (a
+parameter reform; provenance identifiers with no spaces or figure signs), a
+JSON-boolean `certified`, and finite numbers throughout. The whole provision
+list is verified as it will be written, retained rows included, and the file is
+written only after it serializes as strict JSON.
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -65,7 +72,7 @@ ROWS: dict[tuple[str, int], list[dict]] = {
             "result_summary": (
                 "Gains concentrate in the lowest income deciles (decile 1 averages "
                 "+$32/yr vs +$0.30 for decile 10); Gini falls 0.02%. The annual cost "
-                "declines from $1.86B to $1.53B across the window as earnings growth "
+                "peaks at $1.86B (2027) and falls to $1.52B by 2035 as earnings growth "
                 "lifts families past the old $2,500 floor. State income-tax revenue "
                 "falls about $0.35M per year — itemized separately and excluded from "
                 "the federal figures above."
@@ -132,10 +139,10 @@ GROUNDING: dict[tuple[str, int], list[dict[str, Path]]] = {
 
 
 # The reform each provision's bill text encodes, as PolicyEngine parameters. A
-# row publishes only if its reform IS this reform. A row that priced something
-# else in its place (a proxy) must carry publication_hold "reform_mismatch",
-# which withholds its figures (POLICYENGINE.md §0.2), and a provision with no
-# entry here publishes nothing.
+# row may attach only to a provision registered here, and carries
+# publication_hold "reform_mismatch" exactly when its reform is not this one
+# (a proxy), whether or not it is certified; the hold withholds its figures
+# (POLICYENGINE.md §0.2).
 #   S.3596 §2: strikes "$3,000" in IRC §24(d)(1)(B)(i) and inserts "$1", and
 #   strikes the §24(h)(6) override that sets $2,500, for taxable years
 #   beginning after 2025, so the refundable phase-in threshold is $1, not $0.
@@ -156,10 +163,50 @@ def publishable_compute_row(row: dict) -> bool:
     booleans compare and format differently in Python and JavaScript (1.0 vs 1,
     True == 1), so admitting them would let the two gates disagree. Any
     non-null `publication_hold` withholds: certification says the run is the
-    certified model on its build, not that its reform is the bill's text."""
+    certified model on its build, not that its reform is the bill's text. A
+    reform that is not a parameter reform withholds too."""
     if row.get("publication_hold") is not None:
         return False
+    if not _is_parameter_reform(row.get("reform")):
+        return False
     return _certification_consistent(row)
+
+
+# What a card may show from a record: the shapes of
+# site/src/lib/compute-publishability.ts (shaped, isParameterReform), pinned
+# to the fixture's shape_grid. No shape admits a space, "$", "%", "−" or a
+# decimal point outside a version number. [0-9], not \d, which in Python
+# matches every Unicode digit.
+SHAPES = {
+    "model": re.compile(r"[a-z]+(?:-[a-z]+)*"),
+    "pe_us_version": re.compile(r"[0-9]+\.[0-9]+\.[0-9]+"),
+    "engine": re.compile(r"[a-z]+(?:[-_][a-z]+)*"),
+    "dataset": re.compile(r"[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*"),
+}
+PARAMETER_PATH = re.compile(r"[a-z_][a-z0-9_]*(?:\.[a-z0-9_]+|\[[0-9]+\])+")
+PERIOD = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _shape_ok(field: str, value) -> bool:
+    return isinstance(value, str) and SHAPES[field].fullmatch(value) is not None
+
+
+def _is_parameter_reform(reform) -> bool:
+    """A non-empty object from parameter paths to non-empty objects from date
+    periods to a finite number or a boolean, as isParameterReform."""
+    if not isinstance(reform, dict) or not reform:
+        return False
+    for path, periods in reform.items():
+        if not (isinstance(path, str) and PARAMETER_PATH.fullmatch(path)):
+            return False
+        if not isinstance(periods, dict) or not periods:
+            return False
+        for period, value in periods.items():
+            if not (isinstance(period, str) and PERIOD.fullmatch(period)):
+                return False
+            if not (isinstance(value, bool) or _is_figure(value)):
+                return False
+    return True
 
 
 def _certification_consistent(row: dict) -> bool:
@@ -190,6 +237,12 @@ def _certification_consistent(row: dict) -> bool:
             return False
         if row.get("pe_core_version") != certified_core:
             return False
+    else:
+        # No core pin to meet, but two measurements of one run must still agree.
+        running_core, row_core = c.get("running_core_version"), row.get("pe_core_version")
+        if running_core is not None or row_core is not None:
+            if not _nonempty_str(running_core) or row_core != running_core:
+                return False
     return c.get("warning") is None
 
 
@@ -445,9 +498,10 @@ def _verify_row(label: str, row: dict, ground: dict[str, Path]) -> list[str]:
             y = entry["year"]
             _require(set(entry) == {"year"} | set(SWEEP_YEAR_FIELDS),
                      f"{label} sweep {y} entry carries {sorted(entry)}, not the recorded fields")
+            _require(all(_is_figure(entry[f]) for f in SWEEP_YEAR_FIELDS),
+                     f"{label} sweep {y} carries a field that is not a finite number: "
+                     f"{ {f: entry[f] for f in SWEEP_YEAR_FIELDS if not _is_figure(entry[f])} }")
             tax, benefit = entry["tax_revenue_impact"], entry["benefit_spending_impact"]
-            _require(_is_figure(tax) and _is_figure(benefit),
-                     f"{label} sweep {y} tax and benefit impacts are not finite numbers")
             _one_run(label, f"sweep {y} budgetary_impact", entry["budgetary_impact"],
                      "its tax_revenue_impact - benefit_spending_impact", tax - benefit)
         same_year = years[numbers.index(row["year"])]
@@ -491,31 +545,80 @@ def _verify_against_artifacts(slug: str, provision_index: int, rows: list[dict])
 
 
 def _reform_is_the_bill(label: str, statute: dict | None, row: dict) -> None:
-    """A row may publish only a run of the bill's own reform. A proxy must carry
-    publication_hold "reform_mismatch"; a hold that names no real mismatch is
-    refused, so a stale hold cannot outlive the run that fixed it."""
+    """Every row, certified or not, prices its provision's STATUTE reform or
+    carries publication_hold "reform_mismatch": the hold is required exactly
+    when the reform differs, so a proxy cannot attach unheld and a stale hold
+    cannot outlive the run that fixed it."""
     hold = row.get("publication_hold")
     _require(hold is None or (isinstance(hold, str) and hold in PUBLICATION_HOLDS),
              f"{label} publication_hold {hold!r} is not one of {list(PUBLICATION_HOLDS)}")
-    encodes = statute is not None and _json_same(row.get("reform"), statute)
+    _require(statute is not None, f"{label}: no statutory reform is registered for its "
+             "provision — add the reform its text encodes to STATUTE before attaching any row")
+    encodes = _json_same(row.get("reform"), statute)
     if hold == "reform_mismatch":
         _require(not encodes, f"{label} is held for a reform mismatch, but its reform is the "
                  "bill's text — drop the hold")
-    elif publishable_compute_row(row):
-        _require(statute is not None, f"{label} would publish, but no statutory reform is "
-                 "registered for its provision — add it to STATUTE or hold the row")
-        _require(encodes, f"{label} would publish reform {json.dumps(row.get('reform'), sort_keys=True)}"
-                 f", not the bill's {json.dumps(statute, sort_keys=True)} — hold it with "
-                 "publication_hold: reform_mismatch")
+    else:
+        _require(encodes, f"{label} prices reform {_canonical_json(row.get('reform'))}, not the "
+                 f"bill's {_canonical_json(statute)} — hold it with publication_hold: reform_mismatch")
+
+
+def _row_shape(label: str, row: dict) -> None:
+    """What every row must be before anything else is checked, grounded or not:
+    finite numbers throughout (JSON has no NaN or infinity, and the page's
+    loader fails on them), a JSON-boolean `certified`, a parameter reform, and
+    provenance identifiers in the shapes the card renders."""
+    _require(isinstance(row, dict), f"{label} is not a JSON object")
+    bad = [p for p, v in _leaves(row) if isinstance(v, float) and not math.isfinite(v)]
+    _require(not bad, f"{label} carries non-finite numbers at {bad}")
+    cert = row.get("certification")
+    _require(cert is None or (isinstance(cert, dict) and isinstance(cert.get("certified"), bool)),
+             f"{label} certification must be null or carry a JSON-boolean certified, not "
+             f"{(cert.get('certified') if isinstance(cert, dict) else cert)!r}")
+    _require(_is_parameter_reform(row.get("reform")),
+             f"{label} reform is not a parameter reform (parameter paths to date periods to a "
+             "number or boolean)")
+    for field in SHAPES:
+        value = row.get(field)
+        _require(value is None or _shape_ok(field, value),
+                 f"{label} {field} {value!r} is not in the shape the page renders")
+
+
+def _leaves(obj, path: str = ""):
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            yield from _leaves(value, f"{path}.{key}" if path else str(key))
+    elif isinstance(obj, list):
+        for i, value in enumerate(obj):
+            yield from _leaves(value, f"{path}[{i}]")
+    else:
+        yield path, obj
+
+
+def _canonical(value):
+    """One JSON spelling per value under _json_same's equality: an integral
+    float is written as the integer it equals (0.0 and 0 are one JSON number);
+    a boolean stays a boolean; keys sort."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {k: _canonical(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canonical(v) for v in value]
+    return value
+
+
+def _canonical_json(value) -> str:
+    return json.dumps(_canonical(value), sort_keys=True, ensure_ascii=False)
 
 
 def _row_key(row: dict) -> tuple:
-    return (
-        row.get("model"),
-        json.dumps(row.get("reform", {}), sort_keys=True),
-        row.get("year"),
-        row.get("dataset"),
-    )
+    """A row's identity for grounding lookup and in-place replacement, under the
+    same equality as _json_same (r5 review GG4: 0.0 and 0 matched there but not
+    here, so a reattach kept an old publishable row beside the new one)."""
+    return tuple(_canonical_json(row.get(k)) for k in ("model", "reform", "year", "dataset"))
 
 
 def _check_certification_claims(rows: list[dict]) -> None:
@@ -533,20 +636,36 @@ def _check_certification_claims(rows: list[dict]) -> None:
 
 
 def attach(slug: str, provision_index: int, rows: list[dict]) -> Path:
-    _check_certification_claims(rows)
-    _verify_against_artifacts(slug, provision_index, rows)
+    """Replace the provision's rows that share a submitted row's identity, then
+    verify the whole list as it will be written, retained rows included, and
+    write only what serializes as strict JSON."""
+    for i, row in enumerate(rows):
+        _row_shape(f"{slug}[{provision_index}] submitted row {i}", row)
     path = BILLS_DIR / f"{slug}.json"
-    artifact = json.loads(path.read_text(encoding="utf-8"))
+    artifact = json.loads(path.read_text(encoding="utf-8"), parse_constant=_refuse_constant)
     provisions = artifact["provisions"]
     if provision_index >= len(provisions):
         raise SystemExit(f"{slug}: provision {provision_index} out of range ({len(provisions)})")
     existing = provisions[provision_index].get("compute") or []
     keep = [r for r in existing if _row_key(r) not in {_row_key(n) for n in rows}]
-    provisions[provision_index]["compute"] = keep + rows
+    merged = keep + rows
+    for i, row in enumerate(merged):
+        _row_shape(f"{slug}[{provision_index}] row {i}", row)
+    _check_certification_claims(merged)
+    _verify_against_artifacts(slug, provision_index, merged)
+    provisions[provision_index]["compute"] = merged
+    try:
+        text = json.dumps(artifact, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    except ValueError as e:  # a non-finite number elsewhere in the bill (1e309 parses as inf)
+        raise SystemExit(f"REFUSED: {slug}.json would not serialize as strict JSON ({e}); "
+                         "nothing written") from None
     with path.open("w", encoding="utf-8", newline="\n") as f:
-        json.dump(artifact, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+        f.write(text)
     return path
+
+
+def _refuse_constant(name: str):
+    raise SystemExit(f"REFUSED: {name} is not JSON")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -557,7 +676,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.row:
-        loaded = json.loads(Path(args.row).read_text(encoding="utf-8"))
+        loaded = json.loads(Path(args.row).read_text(encoding="utf-8"), parse_constant=_refuse_constant)
         rows = loaded if isinstance(loaded, list) else [loaded]
     else:
         rows = ROWS.get((args.slug, args.provision))

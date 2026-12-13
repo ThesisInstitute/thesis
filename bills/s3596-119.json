@@ -154,7 +154,7 @@
               "2026-01-01.2100-12-31": 0
             }
           },
-          "result_summary": "Gains concentrate in the lowest income deciles (decile 1 averages +$32/yr vs +$0.30 for decile 10); Gini falls 0.02%. The annual cost declines from $1.86B to $1.53B across the window as earnings growth lifts families past the old $2,500 floor. State income-tax revenue falls about $0.35M per year — itemized separately and excluded from the federal figures above.",
+          "result_summary": "Gains concentrate in the lowest income deciles (decile 1 averages +$32/yr vs +$0.30 for decile 10); Gini falls 0.02%. The annual cost peaks at $1.86B (2027) and falls to $1.52B by 2035 as earnings growth lifts families past the old $2,500 floor. State income-tax revenue falls about $0.35M per year — itemized separately and excluded from the federal figures above.",
           "engine": "modal",
           "pe_us_version": "1.764.6",
           "pe_core_version": "3.26.11",

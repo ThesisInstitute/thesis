@@ -1187,6 +1187,222 @@
         "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr.",
         "publication_hold": null
       }
+    },
+    {
+      "name": "manifest pins no core, but the running core is not the row's core (r5 review GG5)",
+      "publishable": false,
+      "row": {
+        "model": "policyengine-us",
+        "reform": {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": 0
+          }
+        },
+        "result_summary": "FIGURE-SUMMARY decile 1 averages +$32/yr",
+        "engine": "modal",
+        "pe_us_version": "1.764.6",
+        "dataset": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+        "param_source": "policyengine-us@1.764.6",
+        "certification": {
+          "build": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+          "certified_model_version": "1.764.6",
+          "running_model_version": "1.764.6",
+          "certified_core_version": null,
+          "running_core_version": "3.23.6",
+          "validated_against": "policyengine-us@1.764.6",
+          "certified": true,
+          "warning": null
+        },
+        "year": 2026,
+        "region": "us",
+        "status": "ok",
+        "budgetary_impact": -1826050568.8,
+        "ten_year_budgetary_impact": -17069142980.93,
+        "ten_year_window": "2026-2035",
+        "poverty_child_pct_change": -0.0115527,
+        "beneficiaries_share": 0.0648,
+        "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr.",
+        "pe_core_version": "3.26.11"
+      }
+    },
+    {
+      "name": "manifest pins no core, and the row measured a core the certification did not",
+      "publishable": false,
+      "row": {
+        "model": "policyengine-us",
+        "reform": {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": 0
+          }
+        },
+        "result_summary": "FIGURE-SUMMARY decile 1 averages +$32/yr",
+        "engine": "modal",
+        "pe_us_version": "1.764.6",
+        "dataset": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+        "param_source": "policyengine-us@1.764.6",
+        "certification": {
+          "build": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+          "certified_model_version": "1.764.6",
+          "running_model_version": "1.764.6",
+          "certified_core_version": null,
+          "running_core_version": null,
+          "validated_against": "policyengine-us@1.764.6",
+          "certified": true,
+          "warning": null
+        },
+        "year": 2026,
+        "region": "us",
+        "status": "ok",
+        "budgetary_impact": -1826050568.8,
+        "ten_year_budgetary_impact": -17069142980.93,
+        "ten_year_window": "2026-2035",
+        "poverty_child_pct_change": -0.0115527,
+        "beneficiaries_share": 0.0648,
+        "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr.",
+        "pe_core_version": "3.26.11"
+      }
+    },
+    {
+      "name": "manifest pins no core, and the certification measured a core the row did not",
+      "publishable": false,
+      "row": {
+        "model": "policyengine-us",
+        "reform": {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": 0
+          }
+        },
+        "result_summary": "FIGURE-SUMMARY decile 1 averages +$32/yr",
+        "engine": "modal",
+        "pe_us_version": "1.764.6",
+        "dataset": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+        "param_source": "policyengine-us@1.764.6",
+        "certification": {
+          "build": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+          "certified_model_version": "1.764.6",
+          "running_model_version": "1.764.6",
+          "certified_core_version": null,
+          "running_core_version": "3.26.11",
+          "validated_against": "policyengine-us@1.764.6",
+          "certified": true,
+          "warning": null
+        },
+        "year": 2026,
+        "region": "us",
+        "status": "ok",
+        "budgetary_impact": -1826050568.8,
+        "ten_year_budgetary_impact": -17069142980.93,
+        "ten_year_window": "2026-2035",
+        "poverty_child_pct_change": -0.0115527,
+        "beneficiaries_share": 0.0648,
+        "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr."
+      }
+    },
+    {
+      "name": "manifest pins no core, and both measurements agree",
+      "publishable": true,
+      "row": {
+        "model": "policyengine-us",
+        "reform": {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": 0
+          }
+        },
+        "result_summary": "FIGURE-SUMMARY decile 1 averages +$32/yr",
+        "engine": "modal",
+        "pe_us_version": "1.764.6",
+        "dataset": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+        "param_source": "policyengine-us@1.764.6",
+        "certification": {
+          "build": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+          "certified_model_version": "1.764.6",
+          "running_model_version": "1.764.6",
+          "certified_core_version": null,
+          "running_core_version": "3.26.11",
+          "validated_against": "policyengine-us@1.764.6",
+          "certified": true,
+          "warning": null
+        },
+        "year": 2026,
+        "region": "us",
+        "status": "ok",
+        "budgetary_impact": -1826050568.8,
+        "ten_year_budgetary_impact": -17069142980.93,
+        "ten_year_window": "2026-2035",
+        "poverty_child_pct_change": -0.0115527,
+        "beneficiaries_share": 0.0648,
+        "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr.",
+        "pe_core_version": "3.26.11"
+      }
+    },
+    {
+      "name": "certified row whose reform is a pasted run result, not a parameter reform (r5 review GG2, TC1)",
+      "publishable": false,
+      "row": {
+        "model": "policyengine-us",
+        "reform": {
+          "budgetary_impact": -1826050568.8,
+          "result_summary": "FIGURE-SUMMARY in the reform"
+        },
+        "result_summary": "FIGURE-SUMMARY decile 1 averages +$32/yr",
+        "engine": "modal",
+        "pe_us_version": "1.764.6",
+        "pe_core_version": "3.26.11",
+        "dataset": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+        "param_source": "policyengine-us@1.764.6",
+        "certification": {
+          "build": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+          "certified_model_version": "1.764.6",
+          "running_model_version": "1.764.6",
+          "certified_core_version": "3.26.11",
+          "running_core_version": "3.26.11",
+          "validated_against": "policyengine-us@1.764.6",
+          "certified": true,
+          "warning": null
+        },
+        "year": 2026,
+        "region": "us",
+        "status": "ok",
+        "budgetary_impact": -1826050568.8,
+        "ten_year_budgetary_impact": -17069142980.93,
+        "ten_year_window": "2026-2035",
+        "poverty_child_pct_change": -0.0115527,
+        "beneficiaries_share": 0.0648,
+        "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr."
+      }
+    },
+    {
+      "name": "certified row with an empty reform",
+      "publishable": false,
+      "row": {
+        "model": "policyengine-us",
+        "reform": {},
+        "result_summary": "FIGURE-SUMMARY decile 1 averages +$32/yr",
+        "engine": "modal",
+        "pe_us_version": "1.764.6",
+        "pe_core_version": "3.26.11",
+        "dataset": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+        "param_source": "policyengine-us@1.764.6",
+        "certification": {
+          "build": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+          "certified_model_version": "1.764.6",
+          "running_model_version": "1.764.6",
+          "certified_core_version": "3.26.11",
+          "running_core_version": "3.26.11",
+          "validated_against": "policyengine-us@1.764.6",
+          "certified": true,
+          "warning": null
+        },
+        "year": 2026,
+        "region": "us",
+        "status": "ok",
+        "budgetary_impact": -1826050568.8,
+        "ten_year_budgetary_impact": -17069142980.93,
+        "ten_year_window": "2026-2035",
+        "poverty_child_pct_change": -0.0115527,
+        "beneficiaries_share": 0.0648,
+        "note": "FIGURE-NOTE Anchors: Tax Policy Center ~$1.0B/yr."
+      }
     }
   ],
   "type_grid": {
@@ -1238,5 +1454,173 @@
         "reform_mismatch"
       ]
     ]
+  },
+  "shape_grid": {
+    "_comment": "What a card may show from a record: each field renders only in its shape, and attach_compute.py refuses a present field out of shape. `ok` values have their field's shape and `bad` values do not (null is never a shape; an absent field is simply not shown). Both site/src/lib/compute-publishability.ts (shaped, isParameterReform) and scripts/tools/attach_compute.py (_shape_ok, _is_parameter_reform) must agree with every entry. The tests add NaN and infinities, which JSON cannot hold.",
+    "model": {
+      "ok": [
+        "policyengine-us",
+        "policyengine-uk"
+      ],
+      "bad": [
+        "policyengine-us −$1.83B",
+        "PolicyEngine-US",
+        "policyengine-us 1.764.6",
+        "policyengine-us2",
+        "",
+        1,
+        true,
+        null,
+        [
+          "policyengine-us"
+        ]
+      ]
+    },
+    "pe_us_version": {
+      "ok": [
+        "1.764.6",
+        "1.768.1"
+      ],
+      "bad": [
+        "1.764",
+        "v1.764.6",
+        "1.764.6 ",
+        "1.764.6.dev0",
+        "−1.83",
+        "",
+        1.7646,
+        false,
+        null
+      ]
+    },
+    "engine": {
+      "ok": [
+        "modal",
+        "api",
+        "local"
+      ],
+      "bad": [
+        "Modal",
+        "modal $1.83B",
+        "modal-",
+        "",
+        0,
+        null
+      ]
+    },
+    "dataset": {
+      "ok": [
+        "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
+        "populace-us-2024-spm-20260915"
+      ],
+      "bad": [
+        "populace-1.83B",
+        "populace us",
+        "−1826",
+        "-populace",
+        "populace--us",
+        "",
+        2024,
+        null,
+        {
+          "build": "p"
+        }
+      ]
+    },
+    "reform": {
+      "ok": [
+        {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": 1
+          }
+        },
+        {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": 0
+          }
+        },
+        {
+          "gov.irs.income.bracket.rates[0].amount": {
+            "2026-01-01.2026-12-31": 0.1
+          }
+        },
+        {
+          "gov.contrib.example.in_effect": {
+            "2026-01-01.2100-12-31": true
+          },
+          "gov.irs.credits.ctc.amount.base[0].amount": {
+            "2026-01-01.2026-12-31": 2500,
+            "2027-01-01.2100-12-31": -0.5
+          }
+        }
+      ],
+      "bad": [
+        {},
+        [],
+        null,
+        "threshold: 1",
+        1,
+        true,
+        {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {}
+        },
+        {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": 1
+        },
+        {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026": 1
+          }
+        },
+        {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": "1"
+          }
+        },
+        {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": null
+          }
+        },
+        {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": [
+              1
+            ]
+          }
+        },
+        {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": {
+              "value": 1
+            }
+          }
+        },
+        {
+          "Gov.IRS.threshold": {
+            "2026-01-01.2100-12-31": 1
+          }
+        },
+        {
+          "threshold": {
+            "2026-01-01.2100-12-31": 1
+          }
+        },
+        {
+          "gov.irs threshold": {
+            "2026-01-01.2100-12-31": 1
+          }
+        },
+        {
+          "budgetary_impact": -1826050568.8
+        },
+        {
+          "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+            "2026-01-01.2100-12-31": 1
+          },
+          "result_summary": "−$1.83B"
+        }
+      ]
+    }
   }
 }

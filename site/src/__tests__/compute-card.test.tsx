@@ -3,7 +3,13 @@ import { describe, expect, it } from "vitest";
 import fixture from "../../../tests/fixtures/compute_publishability_cases.json";
 import { ComputeCard } from "@/components/ComputeCard";
 import { type BillCompute, loadBills } from "@/data/bills";
-import { isPublishableCompute, withheldReason } from "@/lib/compute-publishability";
+import {
+  isParameterReform,
+  isPublishableCompute,
+  shaped,
+  type ShapedField,
+  withheldReason,
+} from "@/lib/compute-publishability";
 
 /**
  * POLICYENGINE.md §0.2: a run whose certification is not certified is
@@ -26,6 +32,8 @@ const grid = fixture.type_grid as unknown as {
 };
 
 const holds = fixture.hold_grid.withholding as unknown[];
+
+const shapes = fixture.shape_grid as unknown as Record<ShapedField | "reform", { ok: unknown[]; bad: unknown[] }>;
 
 const FIGURE_TEXT = ["−$1.83B", "−$17.1B", "Child poverty", "People gaining", "FIGURE-SUMMARY", "FIGURE-NOTE"];
 
@@ -74,6 +82,7 @@ describe("compute publication gate", () => {
     "This run is not certified for its data build.",
     "The modeled reform is not the bill's text.",
     "This run is on a publication hold.",
+    "The record's reform is not a parameter reform.",
   ]);
 
   it("gives a withheld card one of the fixed reasons, never the record's text", () => {
@@ -109,20 +118,23 @@ describe("compute publication gate", () => {
     }
   });
 
-  it("shows exactly the declared provenance strings on a withheld card", () => {
-    // Every string field of a withheld row carries a sentinel; only the four
-    // provenance fields the card lists may reach the page (POLICYENGINE.md §0.2).
+  it("shows no record text on a withheld card, whatever field carries it", () => {
+    // r5 review (GG2, TC1): the reform panel rendered whatever `reform` held.
+    // Every string anywhere in the row, the reform included and with no field
+    // skipped, carries a sentinel written the way the page writes a figure.
+    // None may reach a withheld card (POLICYENGINE.md §0.2).
     const row = structuredClone(cases[0].row) as unknown as Record<string, unknown>;
     (row.certification as Record<string, unknown>).warning = "a warning";
+    row.reform = { "gov.irs.credits.ctc.refundable.phase_in.threshold": { "2026-01-01.2100-12-31": "x" } };
     const sentinels = new Map<string, string>();
     const mark = (obj: Record<string, unknown>, prefix: string) => {
       for (const [key, value] of Object.entries(obj)) {
         const path = prefix ? `${prefix}.${key}` : key;
         if (typeof value === "string") {
-          const sentinel = `SENTINEL${sentinels.size}X`;
+          const sentinel = `SENTINEL${sentinels.size} −$9.99B`;
           sentinels.set(path, sentinel);
           obj[key] = sentinel;
-        } else if (value && typeof value === "object" && !Array.isArray(value) && key !== "reform") {
+        } else if (value && typeof value === "object" && !Array.isArray(value)) {
           mark(value as Record<string, unknown>, path);
         }
       }
@@ -133,9 +145,58 @@ describe("compute publication gate", () => {
     expect(isPublishableCompute(compute)).toBe(false);
     const { container } = render(<ComputeCard row={compute} />);
     const html = container.innerHTML;
-    const shown = [...sentinels].filter(([, s]) => html.includes(s)).map(([path]) => path).sort();
-    expect(shown).toEqual(["dataset", "engine", "model", "pe_us_version"]);
-    expect(sentinels.has("result_summary") && sentinels.has("certification.warning")).toBe(true);
+    const shown = [...sentinels].filter(([, s]) => html.includes(s.split(" ")[0])).map(([path]) => path);
+    expect(shown).toEqual([]);
+    expect(html).not.toContain("9.99");
+    for (const path of ["model", "dataset", "engine", "pe_us_version", "result_summary", "note",
+      "certification.warning", "reform.gov.irs.credits.ctc.refundable.phase_in.threshold.2026-01-01.2100-12-31"]) {
+      expect(sentinels.has(path), path).toBe(true);
+    }
+  });
+
+  it("still lists well-formed provenance and the reform on a withheld card", () => {
+    const row = structuredClone(cases[0].row);
+    row.certification = { ...row.certification!, certified: false };
+    const { container } = render(<ComputeCard row={row} />);
+    const text = container.textContent ?? "";
+    for (const shown of ["policyengine-us@1.764.6", "populace buildp", "modal", "phase_in.threshold",
+      "2026-01-01.2100-12-31"]) expect(text).toContain(shown);
+    expect(text).not.toContain("unrecognized model");
+  });
+
+  it("never renders a reform that is not a parameter reform (r5 review GG2, TC1)", () => {
+    const archived = structuredClone(cases[0].row) as unknown as Record<string, unknown>;
+    for (const reform of [archived, { budgetary_impact: -1826050568.8 }, { "gov.x.y": { "2026-01-01.2100-12-31": "−$1.83B" } }]) {
+      for (const hold of [null, "reform_mismatch"]) {
+        const row = structuredClone(cases[0].row);
+        row.reform = structuredClone(reform) as BillCompute["reform"];
+        row.publication_hold = hold as BillCompute["publication_hold"];
+        row.certification = { ...row.certification!, certified: false };
+        expect(isPublishableCompute(row)).toBe(false);
+        expect(withheldReason(row)).toBe(hold == null
+          ? "The record's reform is not a parameter reform."
+          : "The modeled reform is not the bill's text.");
+        const { container, unmount } = render(<ComputeCard row={row} />);
+        const text = container.textContent ?? "";
+        for (const figure of ["1826050568", "1.83", "$", "FIGURE-SUMMARY", "Child poverty"]) expect(text).not.toContain(figure);
+        expect(text).toContain("Not shown: the record's reform is not a parameter reform.");
+        unmount();
+      }
+    }
+  });
+
+  // The Python side walks the same grid (tests/test_compute_publication_gate.py).
+  it("shows a field only in its shape, as the shape grid and attach_compute.py agree", () => {
+    for (const field of ["model", "pe_us_version", "engine", "dataset"] as ShapedField[]) {
+      for (const value of shapes[field].ok) expect(shaped(field, value), `${field} ${value}`).toBe(value);
+      for (const value of shapes[field].bad) expect(shaped(field, value), `${field} ${JSON.stringify(value)}`).toBeNull();
+    }
+    for (const reform of shapes.reform.ok) expect(isParameterReform(reform), JSON.stringify(reform)).toBe(true);
+    for (const reform of shapes.reform.bad) expect(isParameterReform(reform), JSON.stringify(reform)).toBe(false);
+    for (const value of [NaN, Infinity, -Infinity]) {
+      expect(isParameterReform({ "gov.x.y": { "2026-01-01.2100-12-31": value } })).toBe(false);
+    }
+    expect(shapes.reform.ok.length * shapes.reform.bad.length).toBeGreaterThan(0);
   });
 
   // The Python gate walks the same grid (tests/test_compute_publication_gate.py).
