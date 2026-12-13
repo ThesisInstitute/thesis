@@ -29,6 +29,7 @@ import io
 import json
 import pathlib
 import re
+import socket
 import sys
 import threading
 import urllib.error
@@ -53,6 +54,7 @@ import resolve_pending  # noqa: E402
 FIXTURES = ROOT / "tests" / "fixtures" / "bea_archive"
 ITABLE_FIXTURES = ROOT / "tests" / "fixtures" / "ingestion_wave1" / "bea"
 RELEASE_DAY = dt.date(2026, 7, 30)
+Q3_RELEASE_DAY = dt.date(2026, 10, 29)
 PERIOD = "2026-04"
 NONRES = "bea.private_nonresidential_fixed_investment"
 RD = "bea.research_and_development_fixed_investment"
@@ -194,6 +196,19 @@ def test_index_check_defers_a_quarter_with_no_estimate_yet(paths: Any) -> None:
     [
         (b"<!DOCTYPE html><html></html>", "not UTF-8 JSON"),
         (b"\xff\xfe", "not UTF-8 JSON"),
+        pytest.param(
+            b'{"FileArray":'
+            + json.dumps([QUARTER_ROOT + "Advance_July-29-2026"]).encode()
+            + b","
+            + INDEX[1:],
+            "not UTF-8 JSON",
+            id="duplicate-FileArray",
+        ),
+        pytest.param(
+            b'{"extra":{"key":1,"key":2},' + INDEX[1:],
+            "not UTF-8 JSON",
+            id="nested-duplicate",
+        ),
         (b"[]", "not a JSON object"),
         (_index(None, MainName="Regional"), "names 'Regional'"),
         (_index(None, FolderPattern="GDP\\x"), "folder pattern"),
@@ -289,8 +304,6 @@ def test_index_check_refuses_exactly_when_an_estimate_predates_the_day(
         ("Thu, 30 Jul 2026 23:59:59 GMT", False),
         ("Fri, 31 Jul 2026 00:00:00 GMT", True),
         ("Wed, 29 Jul 2026 23:59:59 GMT", True),
-        # 02:00 UTC on 31 July: the window is read as a UTC day.
-        ("Thu, 30 Jul 2026 22:00:00 -0400", True),
         ("Wed, 26 Aug 2026 13:30:00 GMT", True),
         (None, True),
         ("", True),
@@ -303,16 +316,24 @@ def test_posting_gate(header: str | None, refused: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    "header",
+    ("day", "header"),
     [
-        "Thu, 29 Oct 2026 22:30:00 -04:00",
-        "Thu, 29 Oct 2026 22:30:00 XYZ",
-        "Thu, 29 Oct 2026 22:30:00",
-        "Fri, 31 Dec 9999 23:59:59 -0100",
+        (Q3_RELEASE_DAY, "Thu, 29 Oct 2026 22:30:00 -04:00"),
+        (Q3_RELEASE_DAY, "Thu, 29 Oct 2026 22:30:00 XYZ"),
+        (Q3_RELEASE_DAY, "Thu, 29 Oct 2026 22:30:00"),
+        (Q3_RELEASE_DAY, "Fri, 31 Dec 9999 23:59:59 -0100"),
+        (Q3_RELEASE_DAY, "Thu, 29 Oct 2026 22:30:00 GMT -0400"),
+        (Q3_RELEASE_DAY, "Thu, 29 Oct 2026 22:30:00 -04"),
+        (RELEASE_DAY, "Thu, 30 Jul 2026 22:00:00 -0400"),
+        (RELEASE_DAY, "Thu, 30 Jul 2026 13:48:02 +0000"),
+        (RELEASE_DAY, "Thu, 30 Jul 2026 13:48:02 GMT , Fri, 31 Jul 2026 13:48:02 GMT"),
+        (RELEASE_DAY, "Fri, 30 Jul 2026 13:48:02 GMT"),
+        (RELEASE_DAY, "Thu, ３0 Jul 2026 13:48:02 GMT"),
+        (RELEASE_DAY, "Thu, 30 Jul 2026 13:48:02 GMT "),
     ],
 )
-def test_unreadable_posting_date_refuses(header: str) -> None:
-    refusal = resolve_pending.bea_archive_posting_refusal(header, dt.date(2026, 10, 29))
+def test_unreadable_posting_date_refuses(day: dt.date, header: str) -> None:
+    refusal = resolve_pending.bea_archive_posting_refusal(header, day)
     assert refusal is not None and "unreadable" in refusal
 
 
@@ -406,6 +427,7 @@ def _workbook(
     cells: dict[str, Any] | None = None,
     *,
     sheet_name: str = "T50305-Q",
+    sheet_xml: str | None = None,
     formulas: frozenset[str] = frozenset(),
     target: str = "worksheets/sheet1.xml",
     target_mode: str | None = None,
@@ -433,7 +455,7 @@ def _workbook(
             )
             archive.writestr(
                 "xl/worksheets/sheet1.xml",
-                _sheet_xml(_table() if cells is None else cells, formulas),
+                sheet_xml or _sheet_xml(_table() if cells is None else cells, formulas),
             )
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
@@ -476,6 +498,13 @@ def test_synthetic_layout_reads_like_the_official_workbook() -> None:
         assert synthetic["publishedLine"] == official["publishedLine"]
 
 
+@pytest.mark.parametrize("identifier", [("n", "2.00"), "  2  "])
+def test_workbook_reader_matches_exact_numeric_and_normalized_text_lines(
+    identifier: Any,
+) -> None:
+    assert _read(_workbook(_table(A10=identifier))) == _read(_workbook())
+
+
 @pytest.mark.parametrize(
     ("raw", "fragment"),
     [
@@ -510,6 +539,10 @@ def test_synthetic_layout_reads_like_the_official_workbook() -> None:
         (_workbook(_table(F8="2026Q3")), "not the table's newest"),
         (_workbook(_table(A11="2")), "line 2 row, found 2"),
         (_workbook(_table(A10=None)), "line 2 row, found 0"),
+        (
+            _workbook(_table(A10=("n", "2.0000000000000001"))),
+            "line 2 row, found 0",
+        ),
         (_workbook(_table(B10="Residential")), "is 'Residential'"),
         (_workbook(_table(C10="A009RC")), "series code 'A009RC'"),
         (_workbook(_table(E10=".....")), "not numeric"),
@@ -521,8 +554,28 @@ def test_synthetic_layout_reads_like_the_official_workbook() -> None:
             _workbook(_table(E10=("n", "4623657.00000000001"))),
             "4623657.00000000001 million",
         ),
-        (_workbook(_table(E10=("n", "NaN"))), "nonnegative finite"),
-        (_workbook(_table(E10=("n", "inf"))), "nonnegative finite"),
+        *[
+            pytest.param(
+                _workbook(_table(E10=("n", text))),
+                "invalid numeric cell at 'E10'",
+                id=f"invalid-number-{text!r}",
+            )
+            for text in (
+                "4__623657",
+                "_4623657",
+                "4.623657e_6",
+                "NaN",
+                "inf",
+                "Infinity",
+                "４623657",
+                " 4623657",
+                "4623657 ",
+                "+4623657",
+                "4623657.",
+                ".5",
+                "",
+            )
+        ],
         (_workbook(_table(E10=("d", "2026-07-30"))), "unknown type 'd'"),
         (_workbook(formulas=frozenset({"E10"})), "formula cell 'E10'"),
         (_workbook(sheet_name="T50305-A"), "one 'T50305-Q' sheet"),
@@ -546,16 +599,17 @@ def test_workbook_reader_refuses(raw: bytes, fragment: str) -> None:
     assert refusal is not None and fragment in refusal
 
 
-def _shared_publication(index: int, line: str) -> bytes:
+def _shared_publication(index: int | str, line: str) -> bytes:
     return _workbook(
         _table(A5=("s", str(index))),
         extra={"xl/sharedStrings.xml": f"<sst><si><t>{escape(line)}</t></si></sst>"},
     )
 
 
-@pytest.mark.parametrize("index", [-1, 1])
-def test_workbook_reader_refuses_invalid_shared_string_index(index: int) -> None:
-    # Python's -1 would supply the correct date from the end of the list.
+@pytest.mark.parametrize("index", [-1, 1, "0_0", " 0", "0 ", "+0", "٠", ""])
+def test_workbook_reader_refuses_invalid_shared_string_index(index: int | str) -> None:
+    # Python's -1 would supply the correct date from the end of the list, and
+    # int() reads every spelling of 0 here as the one valid index.
     reading, refusal = _read(_shared_publication(index, _table()["A5"]))
     assert reading is None and refusal == "invalid shared-string index at 'A5'"
 
@@ -564,16 +618,15 @@ def test_workbook_reader_refuses_duplicate_cell_references() -> None:
     sheet = _sheet_xml(_table(), frozenset()).replace(
         "</sheetData>", '<row r="99"><c r="E10"><v>1</v></c></row></sheetData>'
     )
-    raw = _workbook(extra={})
-    with zipfile.ZipFile(io.BytesIO(raw)) as source:
-        members = {name: source.read(name) for name in source.namelist()}
-    members["xl/worksheets/sheet1.xml"] = sheet.encode()
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as target:
-        for name, data in members.items():
-            target.writestr(name, data)
-    reading, refusal = _read(buffer.getvalue())
+    reading, refusal = _read(_workbook(sheet_xml=sheet))
     assert reading is None and refusal == "duplicate cell reference 'E10'"
+
+
+def test_workbook_reader_refuses_multiple_values_in_one_cell() -> None:
+    sheet = _sheet_xml(_table(), frozenset()).replace(
+        "<v>4623657.0</v>", "<v>4623657.0</v><v>4789123.0</v>"
+    )
+    assert _read(_workbook(sheet_xml=sheet)) == (None, "multiple values at 'E10'")
 
 
 def test_workbook_reader_refuses_oversized_input(
@@ -609,11 +662,10 @@ def test_no_bytes_raise_from_the_workbook_reader(raw: bytes) -> None:
 
 @settings(max_examples=200, deadline=None)
 @given(
-    mutation=st.sampled_from(["cell", "E10", "E26", "shared string", "relationship"]),
+    mutation=st.sampled_from(["cell", "shared string", "relationship"]),
     data=st.data(),
 )
 def test_structured_workbook_mutations(mutation: str, data: st.DataObject) -> None:
-    series = RD if mutation == "E26" else NONRES
     if mutation == "shared string":
         raw = _shared_publication(
             data.draw(st.integers(-2, 2)),
@@ -632,21 +684,54 @@ def test_structured_workbook_mutations(mutation: str, data: st.DataObject) -> No
             target_mode=data.draw(st.sampled_from([None, "Internal", "External"])),
         )
     else:
-        reference = mutation
-        if mutation == "cell":
-            reference = data.draw(
-                st.sampled_from(["A1", "A2", "A3", "A5", "D8", "E8", "C10", "D10"])
-            )
-        # Numeric replacements are distinct from both original target cells.
+        reference = data.draw(
+            st.sampled_from(["A1", "A2", "A3", "A5", "D8", "E8", "C10", "D10"])
+        )
         replacement = data.draw(
             st.one_of(st.none(), st.integers(-10, 900_000), st.text(max_size=50))
         )
         raw = _workbook(_table(**{reference: replacement}))
 
-    reading, refusal = _read(raw, series)
+    reading, refusal = _read(raw)
     assert (reading is not None) != (refusal is not None)
-    if mutation in {"E10", "E26"} and reading is not None:
-        assert reading["value"] != (4623.657 if series == NONRES else 937.772)
+
+
+@st.composite
+def _numeric_spellings(draw: st.DrawFn) -> tuple[str, Decimal | None]:
+    # Bound the exponent so the exact result fits the Decimal test arithmetic.
+    text = draw(
+        st.from_regex(r"-?[0-9]{1,7}(\.[0-9]{1,5})?([eE][+-]?[0-6])?", fullmatch=True)
+    )
+    if draw(st.booleans()):
+        return text, Decimal(text)
+    # Insert a forbidden character anywhere, including inside the exponent.
+    at = draw(st.integers(0, len(text)))
+    invalid = draw(st.sampled_from(["_", "__", " ", "\t", "４"]))
+    return text[:at] + invalid + text[at:], None
+
+
+@pytest.mark.parametrize(("reference", "series"), [("E10", NONRES), ("E26", RD)])
+@settings(max_examples=150, deadline=None)
+@given(replacement=_numeric_spellings())
+@example(replacement=("4__623657", None))
+@example(replacement=("1.23456E+5", Decimal("123456")))
+@example(replacement=("123.45", Decimal("123.45")))
+def test_structured_numeric_cell_mutations(
+    reference: str, series: str, replacement: tuple[str, Decimal | None]
+) -> None:
+    text, printed = replacement
+    raw = _workbook(_table(**{reference: ("n", text)}))
+    reading, refusal = _read(raw, series)
+    if printed is None:
+        assert reading is None and refusal == f"invalid numeric cell at {reference!r}"
+    elif printed < 0:
+        assert reading is None and refusal and "nonnegative finite" in refusal
+    elif printed != printed.quantize(Decimal("0.1")):
+        assert reading is None and refusal and "cannot be expressed exactly" in refusal
+    else:
+        assert refusal is None and reading is not None
+        assert reading["printedMillions"] == float(printed)
+        assert Decimal(str(reading["value"])) == printed / 1000
 
 
 @settings(max_examples=100, deadline=None)
@@ -774,6 +859,23 @@ def test_first_print_reads_one_index_and_one_workbook_for_both_cells(
     assert "{" not in notes
 
 
+def _assert_fetch_failed(
+    result: tuple[Any, str, str], resource: str, error_prefix: str
+) -> None:
+    capture, head, detail = result
+    assert capture is None
+    assert head == f"BEA ARCHIVE {resource} fetch failed (deferring)"
+    assert detail.startswith(error_prefix)
+    ref = f"{NONRES}.2026_q2.first_print"
+    statuses, _summary = resolution_status.parse_resolver_log(
+        f"  {head}: {ref} — {detail}\n", {ref}
+    )
+    assert (statuses[ref]["state"], statuses[ref]["code"]) == (
+        "fetch_failed",
+        "SOURCE_UNREACHABLE",
+    )
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -786,18 +888,25 @@ def test_first_print_reads_one_index_and_one_workbook_for_both_cells(
 def test_a_transport_failure_defers(
     monkeypatch: pytest.MonkeyPatch, error: BaseException
 ) -> None:
-    capture, head, detail = _first_print(monkeypatch, FakeArchive({INDEX_URL: error}))
-    assert capture is None
-    assert head == "BEA ARCHIVE INDEX fetch failed (deferring)"
-    assert detail.startswith(type(error).__name__)
-    ref = f"{NONRES}.2026_q2.first_print"
-    statuses, _summary = resolution_status.parse_resolver_log(
-        f"  {head}: {ref} — {detail}\n", {ref}
+    result = _first_print(monkeypatch, FakeArchive({INDEX_URL: error}))
+    _assert_fetch_failed(result, "INDEX", type(error).__name__)
+
+
+def test_invalid_proxy_defers_before_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("https_proxy", "http:/proxy.example:8080")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setattr(
+        socket,
+        "create_connection",
+        lambda *args, **kwargs: pytest.fail("unexpected network connection"),
     )
-    assert (statuses[ref]["state"], statuses[ref]["code"]) == (
-        "fetch_failed",
-        "SOURCE_UNREACHABLE",
+    result = resolve_pending.bea_archive_first_print(
+        _spec(NONRES), _archive_spec(NONRES), PERIOD, RELEASE_DAY, {}
     )
+    _assert_fetch_failed(result, "INDEX", "ValueError: proxy URL")
 
 
 def test_a_workbook_transport_failure_defers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -903,44 +1012,58 @@ def test_the_host_pin_holds_before_any_request() -> None:
     )
     assert body is None and headers == {}
     assert final_url == "https://archive.example/histdata/Files/x.xlsx"
-    assert error is not None and "not in adapter allowlist" in error
+    assert isinstance(error, resolve_pending.BeaArchiveRefusal)
+    assert "not in adapter allowlist" in error
 
 
-@pytest.mark.parametrize(
-    ("failure", "fragment"),
-    [
-        ("index redirect", "not in adapter allowlist"),
-        ("workbook redirect", "not in adapter allowlist"),
-        ("duplicate timestamp", "multiple Last-Modified headers"),
-    ],
-)
-def test_archive_http_custody_refusals(
-    monkeypatch: pytest.MonkeyPatch, failure: str, fragment: str
-) -> None:
+def _loopback_first_print(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> tuple[Any, str, str]:
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - HTTP handler API
             resource = "index" if self.path.startswith("/index?") else "workbook"
-            if failure == f"{resource} redirect":
+            if failure == f"{resource} redirect" or failure == "ftps redirect":
                 self.send_response(302)
-                self.send_header("Location", f"https://localhost:{server.server_port}/")
+                scheme = "ftps" if failure == "ftps redirect" else "https"
+                self.send_header(
+                    "Location", f"{scheme}://localhost:{server.server_port}/"
+                )
                 self.end_headers()
                 return
             self.send_response(200)
+            body = INDEX if resource == "index" else WORKBOOK
             if resource == "workbook":
-                # A dict alone would keep only the second, in-window date.
-                self.send_header("Last-Modified", "Fri, 31 Jul 2026 13:48:02 GMT")
+                if failure.startswith("duplicate timestamp"):
+                    # A dict alone would keep only the second, in-window date.
+                    self.send_header("Last-Modified", "Fri, 31 Jul 2026 13:48:02 GMT")
+                    body = _workbook()
                 self.send_header("last-modified", WORKBOOK_HEADERS["last-modified"])
+            length = len(body)
+            if failure == f"short {resource}":
+                length += 1
+            elif resource == "workbook" and failure == "truncated workbook":
+                body = body[:-1]
+            self.send_header("Content-Length", str(length))
             self.end_headers()
-            self.wfile.write(INDEX if resource == "index" else _workbook())
+            self.wfile.write(body)
 
     with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
         origin = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.delenv("http_proxy", raising=False)
+        monkeypatch.delenv("HTTP_PROXY", raising=False)
         monkeypatch.setenv("no_proxy", "*")
         monkeypatch.setattr(
             resolve_pending, "BEA_ARCHIVE_ALLOWED_HOSTS", ("127.0.0.1",)
         )
         monkeypatch.setattr(resolve_pending, "BEA_ARCHIVE_INDEX_URL", origin + "/index")
         monkeypatch.setattr(resolve_pending, "BEA_ARCHIVE_FILES_URL", origin + "/files")
+        if failure == "duplicate timestamp with query":
+            workbook_url = resolve_pending.bea_archive_workbook_url
+            monkeypatch.setattr(
+                resolve_pending,
+                "bea_archive_workbook_url",
+                lambda *args: workbook_url(*args) + "?download=1",
+            )
         # Allow plain HTTP only on this server. The redirect goes through
         # the real pinned handler and the original host check.
         url_host = resolve_pending._url_host
@@ -952,13 +1075,43 @@ def test_archive_http_custody_refusals(
         thread = threading.Thread(target=server.serve_forever, args=(0.01,))
         thread.start()
         try:
-            capture, head, detail = resolve_pending.bea_archive_first_print(
+            return resolve_pending.bea_archive_first_print(
                 _spec(NONRES), _archive_spec(NONRES), PERIOD, RELEASE_DAY, {}
             )
         finally:
             server.shutdown()
             thread.join()
 
+
+@pytest.mark.parametrize(
+    ("failure", "resource"),
+    [
+        ("truncated workbook", "WORKBOOK"),
+        ("short workbook", "WORKBOOK"),
+        ("short index", "INDEX"),
+    ],
+)
+def test_incomplete_archive_transfer_defers(
+    monkeypatch: pytest.MonkeyPatch, failure: str, resource: str
+) -> None:
+    result = _loopback_first_print(monkeypatch, failure)
+    _assert_fetch_failed(result, resource, "IncompleteRead:")
+
+
+@pytest.mark.parametrize(
+    ("failure", "fragment"),
+    [
+        ("index redirect", "not in adapter allowlist"),
+        ("workbook redirect", "not in adapter allowlist"),
+        ("ftps redirect", "HTTP Error 302"),
+        ("duplicate timestamp", "multiple Last-Modified headers"),
+        ("duplicate timestamp with query", "multiple Last-Modified headers"),
+    ],
+)
+def test_archive_http_custody_refusals(
+    monkeypatch: pytest.MonkeyPatch, failure: str, fragment: str
+) -> None:
+    capture, head, detail = _loopback_first_print(monkeypatch, failure)
     assert capture is None and head == MISSED
     assert fragment in detail
     ref = f"{NONRES}.2026_q2.first_print"

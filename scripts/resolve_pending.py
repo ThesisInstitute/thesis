@@ -2262,8 +2262,14 @@ def bea_archive_index_check(
     a release's archive copy is posted "shortly after the release".
     """
 
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate key in archive index")
+        return obj
+
     try:
-        index = json.loads(raw.decode("utf-8"))
+        index = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None, "the archive index is not UTF-8 JSON"
     if not isinstance(index, dict):
@@ -2330,29 +2336,51 @@ def bea_archive_index_check(
     return None, None
 
 
+class BeaArchiveCustodyError(Exception):
+    """The archive response or URL failed an explicit custody check."""
+
+
 def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
     """(body, lower-cased headers, retrievedAt, finalUrl), pinned to BEA."""
 
-    _require_allowed_host(url, BEA_ARCHIVE_ALLOWED_HOSTS)
+    def require_archive_host(address: str) -> None:
+        try:
+            _require_allowed_host(address, BEA_ARCHIVE_ALLOWED_HOSTS)
+        except ValueError as exc:
+            raise BeaArchiveCustodyError(str(exc)) from exc
+
+    class ArchiveRedirectHandler(_PinnedRedirectHandler):
+        def redirect_request(
+            self, *args: Any, **kwargs: Any
+        ) -> urllib.request.Request | None:
+            try:
+                return super().redirect_request(*args, **kwargs)
+            except ValueError as exc:
+                raise BeaArchiveCustodyError(str(exc)) from exc
+
+    require_archive_host(url)
     request = urllib.request.Request(
         url, headers={"User-Agent": BEA_ARCHIVE_USER_AGENT}
     )
     retrieved_at = utc_now()
     opener = urllib.request.build_opener(
-        _PinnedRedirectHandler(BEA_ARCHIVE_ALLOWED_HOSTS)
+        ArchiveRedirectHandler(BEA_ARCHIVE_ALLOWED_HOSTS)
     )
     with opener.open(request, timeout=120) as response:
         final_url = response.geturl()
-        _require_allowed_host(final_url, BEA_ARCHIVE_ALLOWED_HOSTS)
+        require_archive_host(final_url)
         if (
-            url.endswith(".xlsx")
+            urllib.parse.urlsplit(url).path.endswith(".xlsx")
             and len(response.headers.get_all("Last-Modified", [])) > 1
         ):
-            raise ValueError(
+            raise BeaArchiveCustodyError(
                 "the archive workbook carries multiple Last-Modified headers"
             )
         headers = {key.lower(): value for key, value in response.headers.items()}
         body = response.read(BEA_ARCHIVE_MAX_WORKBOOK_BYTES + 1)
+        # A bounded HTTPResponse.read can return early at EOF without raising.
+        if len(body) <= BEA_ARCHIVE_MAX_WORKBOOK_BYTES and response.length:
+            raise http.client.IncompleteRead(body, response.length)
     return body, headers, retrieved_at, final_url
 
 
@@ -2368,10 +2396,12 @@ def fetch_bea_archive(
     retrieved_at = utc_now()
     try:
         body, headers, retrieved_at, final_url = bea_archive_http_get(url)
-    except ValueError as exc:
-        # The host pin raises ValueError on the initial URL and on redirects.
+    except BeaArchiveCustodyError as exc:
         return None, {}, retrieved_at, url, BeaArchiveRefusal(str(exc))
-    except (OSError, http.client.HTTPException) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        # urllib can reject a redirect before calling our pinned handler.
+        if isinstance(exc, urllib.error.HTTPError) and 300 <= exc.code < 400:
+            return None, {}, retrieved_at, url, BeaArchiveRefusal(str(exc))
         return None, {}, retrieved_at, url, f"{type(exc).__name__}: {exc}"
     return body, headers, retrieved_at, final_url, None
 
@@ -2385,15 +2415,23 @@ def bea_archive_posting_refusal(
     resolver and the custody witness use everywhere.
     """
 
-    from email.utils import parsedate_to_datetime  # noqa: PLC0415 - stdlib
+    from email.utils import format_datetime, parsedate_to_datetime
 
     if not last_modified:
         return "the archive workbook carries no Last-Modified header"
     try:
+        if not re.fullmatch(
+            r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} "
+            r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
+            r"[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT",
+            last_modified,
+        ):
+            raise ValueError("expected IMF-fixdate")
         modified = parsedate_to_datetime(last_modified)
-        if modified.tzinfo is None:
-            raise ValueError("missing or unrecognized time zone")
-        modified_day = modified.astimezone(dt.timezone.utc).date()
+        # The email parser ignores the weekday and can reinterpret small years.
+        if format_datetime(modified, usegmt=True) != last_modified:
+            raise ValueError("inconsistent IMF-fixdate")
+        modified_day = modified.date()
     except (TypeError, ValueError, IndexError, OverflowError):
         return f"the archive workbook's Last-Modified {last_modified!r} is unreadable"
     if modified_day != release_day:
@@ -2505,14 +2543,16 @@ def bea_archive_sheet_cells(
                     return None, f"duplicate cell reference {reference!r}"
                 if any(_xlsx_local_name(node.tag) == "f" for node in cell):
                     return None, f"formula cell {reference!r} is not admissible"
-                value_node = next(
-                    (node for node in cell if _xlsx_local_name(node.tag) == "v"),
-                    None,
-                )
-                text = value_node.text if value_node is not None else None
+                values = [node for node in cell if _xlsx_local_name(node.tag) == "v"]
+                if len(values) > 1:
+                    return None, f"multiple values at {reference!r}"
+                text = values[0].text if values else None
                 cell_type = cell.attrib.get("t")
                 if cell_type == "s":
-                    index = int(str(text))
+                    # int() would also read "1_0", " 1" and non-ASCII digits.
+                    if text is None or not re.fullmatch(r"[0-9]+", text):
+                        return None, f"invalid shared-string index at {reference!r}"
+                    index = int(text)
                     if not 0 <= index < len(shared_strings):
                         return None, f"invalid shared-string index at {reference!r}"
                     value: Any = shared_strings[index]
@@ -2526,10 +2566,14 @@ def bea_archive_sheet_cells(
                     value = text or ""
                 elif cell_type == "b":
                     value = text == "1"
-                elif text in {None, ""}:
+                elif not values:
                     value = ""
                 elif cell_type in {None, "n"}:
-                    value = Decimal(str(text))
+                    if not text or not re.fullmatch(
+                        r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", text
+                    ):
+                        return None, f"invalid numeric cell at {reference!r}"
+                    value = Decimal(text)
                 else:
                     return None, f"cell {reference!r} has unknown type {cell_type!r}"
                 cells[(row_index, column_index)] = value
@@ -2541,9 +2585,6 @@ def bea_archive_sheet_cells(
 def _bea_archive_text(value: Any) -> str:
     if isinstance(value, bool):
         return ""
-    if isinstance(value, Decimal) and value.is_finite():
-        number = float(value)
-        return str(int(number)) if number.is_integer() else repr(number)
     return " ".join(str(value).split())
 
 
@@ -2627,10 +2668,16 @@ def bea_archive_reading(
     if column != header_columns[-1] or target != max(quarters):
         return None, f"the {target} archive column is not the table's newest"
     line = str(spec["line_number"])
+
+    def matches_line(identifier: Any) -> bool:
+        if isinstance(identifier, Decimal):
+            return identifier == Decimal(line)
+        return _bea_archive_text(identifier) == line
+
     rows = sorted(
         row
-        for (row, cell_column) in cells
-        if cell_column == 0 and row > header and text(row, 0) == line
+        for (row, cell_column), identifier in cells.items()
+        if cell_column == 0 and row > header and matches_line(identifier)
     )
     if len(rows) != 1:
         return None, f"expected one archive line {line} row, found {len(rows)}"
