@@ -14,15 +14,24 @@ A Populace build certifies exactly one `policyengine-us` version (in its
 
 ```python
 pe.certified_model_version("populace-us-2024-buildp-…")   # -> "1.764.6"
-pe.certification_note(build, running_version)["certified"]  # must be True
+pe.certification_note(build, running_version,              # measured where the run computed
+                      running_core_version=running_core,   # measured core, e.g. "3.26.11"
+                      validated_against=param_source,      # "policyengine-us@<running_version>"
+                      )["certified"]                       # must be True
 ```
+
+Without the validation source, or without the measured core when the manifest
+pins one (build P's does), the note refuses: a run is certified only on the
+measured model and core the manifest pins, with its reform validated against
+that same model.
 
 ✅ build P + `policyengine-us==1.764.6` → certified.
 ❌ build P + `1.784.3` → **rejected**: "UNCERTIFIED PAIRING … Install the certified version."
 (1.784.3 has no released certified build — the model outran the data.)
 
 Checklist:
-- [ ] the running/installed model version == the build's `certified_model_version`
+- [ ] the running model version, measured where the run computed, == the build's `certified_model_version`
+- [ ] the measured core equals the manifest's core pin, and the reform was validated against the running model
 - [ ] `compute_block(...)["certification"]["certified"]` is `true`
 - [ ] national runs go through Modal on the certified stack (`scripts/tools/modal_economy.py`), not a laptop
 
@@ -81,7 +90,7 @@ CTC earnings threshold:
 
 | Source | 10-yr cost | ~annual | notes |
 |--------|-----------:|--------:|-------|
-| **This run — build P, certified stack** (Modal, 2026-07-31, federal aggregation) | **$17.07B** | **$1.83B (2026)** | child poverty −1.2%; 6.5% gain; Gini −0.02%; per-year cost declines $1.86B→$1.53B as nominal earnings clear the old floor |
+| **This run — build P, certified stack, $0 proxy, held** (Modal, 2026-07-31; re-run 2026-10-22 with versions measured in-container, identical to the cent; federal aggregation) | **$17.07B** | **$1.83B (2026)** | child poverty −1.2%; 6.5% gain; Gini −0.02%; per-year cost peaks at $1.86B (2027) and falls to $1.52B (2035) as nominal earnings clear the old floor |
 | PolicyEngine published (older data build) | $14.6B | $1.6B (2026) | child poverty −0.4%; 5.9% benefit — **stale, superseded** |
 | Tax Policy Center | ~$9.5B | ~$1.0B/yr | ~$100 avg gain, bottom quintile; 3.5M families |
 
@@ -93,8 +102,12 @@ assembled sum matches the sweep run's printed total to the cent). The build-P re
 published figure and tripled the measured child-poverty effect (−0.4% → −1.2%)
 — the reason fresh certified runs are mandatory before publication.
 (Tax Foundation, Urban, and Yale Budget Lab also score this provision in the
-same band.) Internal consistency on this run: net-income-delta vs tax-delta
-agree to ~$400 in $1.8B; benefit_spending_impact 0.0 for a pure tax provision.
+same band.) Internal consistency on this run: the household net-income delta
+($1,826,396,342.30) exceeds the federal revenue loss ($1,826,050,568.80) by
+$345,773.50, of which $345,196.75 is the separately reported state income-tax
+loss, leaving $576.74 in $1.83B that neither accounts for; benefit_spending_impact is 0.0 for
+a pure tax provision. These are the $0 proxy's figures: the row is held, and
+none of them is a figure for the bill as written.
 
 Checklist:
 - [ ] economy number is within the expected band of ≥1 independent scorer
@@ -117,9 +130,15 @@ removes the §24(h)(6) override that sets the threshold to **$2,500** (the value
 in effect for 2026, confirmed:
 `CountryTaxBenefitSystem().parameters.gov.irs.credits.ctc.refundable.phase_in.threshold("2026-01-01") == 2500`).
 Net statutory threshold = **$1**. PolicyEngine policy **85587** encodes it as
-**$0**. Economically identical (essentially everyone with a qualifying child and
-earnings clears $1), but a precise audit **records the $1-vs-$0 choice** rather
-than assuming the reform dict equals the bill text.
+**$0**, and so did both archived build-P runs. This list once called the two
+economically identical. They are not: a family whose phase-in binds gets up to
+$0.15 less under $1 ($0.60 against $0.45 at $4 of earnings, which a whole-dollar
+return rounds to $1 against $0; less at either end of the phase-in). Recording the
+choice was not enough. A row that priced the proxy carries
+`publication_hold: "reform_mismatch"` and its figures are withheld until a run of
+the bill's own reform (registered in `STATUTE` in `attach_compute.py`) replaces it.
+- [ ] the reform dict is the bill's text, registered in `STATUTE`, not a value that
+      seems economically the same
 
 ## Known API traps (encoded in the tool so agents can't hit them)
 

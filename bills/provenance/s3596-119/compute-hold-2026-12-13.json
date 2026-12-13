@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "thesis_bill_compute_edit_v1",
+  "billSlug": "s3596-119",
+  "editedAt": "2026-12-13",
+  "pullRequest": "https://github.com/ThesisInstitute/thesis/pull/392",
+  "reason": "S.3596 §2 sets the refundable CTC phase-in threshold to $1; the 2026-07-31 and 2026-10-22 build-P runs priced $0, a proxy for the bill (Codex cloud review 2026-11-30, P1; Codex session 2026-12-12). The two are not equivalent: a family whose phase-in binds gets up to $0.15 less under $1 ($0.15 at $4 of earnings; less at either end of the phase-in). The row keeps its certification and figures for audit and carries publication_hold: reform_mismatch, so the page withholds them until a run of the bill's own reform replaces it (POLICYENGINE.md §0.2, attach_compute.STATUTE). Main withdrew the row in the meantime (PR #499, compute-withdrawal-2026-12-13.json); merging main keeps this branch's held row, so the card lists its provenance under a publication-hold chip and shows no figure.",
+  "previousBill": {
+    "commit": "f16c805f0b9dfa4856300ff74e96591826eecd9b",
+    "path": "bills/s3596-119.json",
+    "sha256": "9afbe89bb2a7da984ce84f10d6a13211e6ddf10a0b32ca9f2cfa4af71c07abcc"
+  },
+  "mergedWith": {
+    "commit": "02fe80a10784ab8ff612e2f01468e1a36d39f40e",
+    "path": "bills/s3596-119.json",
+    "sha256": "999aa3cd466b940fb5e070ce2dbc9ce5ac9b9362d656b46babaedfc97e70ba81",
+    "record": "bills/provenance/s3596-119/compute-withdrawal-2026-12-13.json",
+    "resolution": "Main had withdrawn the row; the merge keeps this branch's held row, so the bill and binding are this record's editedBill."
+  },
+  "editedBill": {
+    "path": "bills/s3596-119.json",
+    "sha256": "80f89fc7ea6beaef15fb202a7f62cff5bdb95c01323ae0c2cab1832fb8828c19"
+  },
+  "changedFields": [
+    "provisions[0].compute[0].publication_hold",
+    "provisions[0].compute[0].result_summary"
+  ],
+  "proseCorrected": {
+    "field": "provisions[0].compute[0].result_summary",
+    "from": "The annual cost declines from $1.86B to $1.53B across the window",
+    "to": "The annual cost peaks at $1.86B (2027) and falls to $1.52B by 2035",
+    "why": "The sweep artifact's 2035 federal cost is $1,524,777,902.61, which rounds to $1.52B, and its largest year is 2027 (r5 review TC9). The summary is withheld on the page while the row is held."
+  },
+  "analysisUnchanged": true,
+  "figuresUnchanged": {
+    "budgetary_impact_2026": -1826050568.8,
+    "ten_year_budgetary_impact": -17069142980.93,
+    "note": "The figures are unchanged in the record and withheld on the page; they price a $0 threshold, not the bill."
+  },
+  "runArtifacts": {
+    "bills/stronger-start-working-families-act/buildP-economy-2026.json": "b95df5d40f45a5d08dfab72dace5ce79c92b6f03133f428f19523c631439576c",
+    "bills/stronger-start-working-families-act/buildP-sweep-2026-2035.json": "a0c65692e618152751c1ba95939b97a2a6e4ab40474e61c6da8560476e891512",
+    "bills/stronger-start-working-families-act/compute-row-2026.json": "0c3a5a51476b6dab06c175c26c65fb40060cbc544fa525724bb0d980325140e2",
+    "bills/compute-log/20261022T122753-us-2026-8ac3173be623.json": "e22e39bbf92d9adc3212c6b94b1e6276d8ea6fccd61a8c213e4e3732b98f4c26"
+  },
+  "bindingUpdated": {
+    "path": "scripts/bill_forecast_bindings.json",
+    "field": "bills.s3596-119.artifactSha256",
+    "from": "9afbe89bb2a7da984ce84f10d6a13211e6ddf10a0b32ca9f2cfa4af71c07abcc",
+    "to": "80f89fc7ea6beaef15fb202a7f62cff5bdb95c01323ae0c2cab1832fb8828c19"
+  }
+}

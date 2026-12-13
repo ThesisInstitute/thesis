@@ -120,7 +120,7 @@ class of failure as the brier CLI emoji crash).
 | CALL-1 | Current-law baseline is policy id 2 | `baseline_id('us') = 2` |
 | CALL-2 | Policy 2 is a real current-law record | `policy/2 label='Current law', keys=['id', 'country_id', 'label', 'api_version', 'policy_json', 'policy_hash']` |
 | STAT-1 | The baseline value the bill removes is $2,500 | `param('2026-01-01') = 2500` (`gov.irs.credits.ctc.refundable.phase_in.threshold`, 1.784.3 tree; also `2500` at 2025-01-01 and 2027-01-01, captured ~10:52) |
-| STAT-2 | Statute-vs-encoding discrepancy is **recorded**, not hidden | S.3596 §2(a) strikes `"$3,000"→"$1"`, §2(b) removes §24(h)(6) ($2,500) ⇒ statutory threshold **$1**; PE policy 85587 `policy_json` (fetched live) and `bills/…/reform.json` encode **0**. Economically identical; the $1-vs-$0 choice is catalogued in the bill artifact and CHECKLIST. |
+| STAT-2 | Statute-vs-encoding discrepancy is **recorded**, not hidden | S.3596 §2(a) strikes `"$3,000"→"$1"`, §2(b) removes §24(h)(6) ($2,500) ⇒ statutory threshold **$1**; PE policy 85587 `policy_json` (fetched live) and `bills/…/reform.json` encode **0**. *Corrected 2026-12-13 (§8b):* this row called the two economically identical. They are not, so the $0 rows are held, not merely catalogued. |
 
 Dataset pinning facts (captured earlier today): HF tag list shows
 `populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z` as the
@@ -143,6 +143,16 @@ endpoint only returns variables present in the payload — the output variable
 must be seeded null (`"refundable_ctc": {"2026": null}`), which the test does.
 
 ## 7. Full build-P run — VERIFIED (Modal, certified stack, 2026-07-31 11:27)
+
+*Note 2026-12-13:* §7 and §7a are the first captures of 2026-07-31. The
+committed artifacts, reproduced exactly on 2026-10-22 (§8), use the federal
+aggregation, with state income tax reported separately, and read −$1,826,050,568.80
+for 2026 and −$17,069,142,980.93 over ten years, with the per-year cost peaking
+at $1.86B (2027) and falling to $1.52B (2035). In them the household
+net-income delta exceeds the federal revenue loss by $345,773.50, of which
+$345,196.75 is the state income-tax loss, leaving $576.74 that neither
+accounts for; the "~$400" agreement below compares the earlier capture's
+figures. All of these price the $0 proxy and are held (§8b).
 
 The Modal run completed (`✓ App completed`, run
 `https://modal.com/apps/policyengine/main/ap-h8MkCPV0VxseeURiPlckQE`); artifact:
@@ -250,6 +260,103 @@ row initially REFUSED certification (`running model version unknown`) because
 the compute_block fix had silently rolled back in an aborted edit script — the
 fail-closed gate fired correctly at its own author on first real use; fixed
 with two regression tests (18 passing).
+
+## 8a. Certification was asserted, not measured (prb4 round 3, fixed 2026-10-22)
+
+After #64 merged, the Sol round-3 review found the certification chain itself
+unproven: the committed evidence validated against `policyengine-us@1.784.3`
+(the 2026 row; the sweep against `@1.661.0`) while the Modal artifact recorded
+1.764.6. That 1.764.6 was the driver's own `PE_US` pin constant echoed back,
+never read in the container. So `certified: true` could not fail. The row was
+then hand-flipped to `certified: false` and published anyway, with the note
+"Figure retained as claimed-tier evidence" — which §0.2 forbids, since an
+uncertified run is inadmissible for a published number.
+
+*Fixed (#392):*
+1. **Measured, not asserted.** `certification_note` certifies only when the
+   running `policyengine-us` and `policyengine-core`, measured from package
+   metadata in the process that computed (`pe.runtime_stack`), match the
+   build's manifest pins, and the reform was validated against that same
+   running model. `modal_economy.py` ships the wrapper into the container,
+   which runs `pe.require_runtime_stack` and `pe.validate_reform` before any
+   microsim and reports what it measured. The local preflight is never
+   recorded. Hosted-API runs no longer record the local machine's version. A
+   run that did not complete certifies nothing, and the driver refuses to
+   record a container result for another reform, year or build, or one whose
+   validation reported problems.
+2. **Published pages withhold uncertified figures.** One gate,
+   `isPublishableCompute` / `publishable_compute_row`, pinned to
+   `tests/fixtures/compute_publishability_cases.json`. A failing row lists its
+   provenance and a fixed reason sentence (never the record's own text), and
+   no figure.
+3. **No hand-typed certification.** `attach_compute.py` verifies every
+   submitted row. A row claiming `certified: true` must be grounded by its run's
+   artifacts (matched by model, reform, year and dataset), and they must be one
+   run, as POLICYENGINE.md §0.2 lists check by check: type-strict identity
+   fields; finite figures; the economy artifact's own arithmetic; the sweep's
+   entry for the row's year equal to the economy artifact field by field; and
+   each figure the card shows within transcription rounding. A test changes
+   every field of the row and of each artifact, one at a time, and requires a
+   refusal except for a declared list of fields that the page never shows and
+   no other artifact records (and the prose). The guard catches drift and
+   mis-pairing; it cannot catch all three artifacts edited consistently. Tests
+   require every committed bill row to be a registered, verified row.
+4. **The manifest is parsed strictly** (Sol review r1 of #392; hunt r3). It is
+   read at the build's own revision, not `main`, must declare that build, and
+   may not repeat a key or carry `NaN`, `Infinity` or `-Infinity`. A core range, a malformed list, an explicit `null`, a
+   duplicate entry or another package's entry refuses certification instead of
+   reading as "no constraint"; package names are checked, not assumed;
+   `certified_stack` returns a copy of its cache, and a failed fetch is retried
+   rather than cached. Both gates require string provenance, so they cannot
+   disagree on JSON numbers or booleans.
+
+**Re-run, 2026-10-22, Modal** (2026: `ap-3hNH8qQe8MgQudwigCL6fh`; sweep:
+`ap-pC0HjguLRapdnimfkCfcEV`): measured `policyengine-us==1.764.6` +
+`policyengine-core==3.26.11`, validated in-container on `policyengine-us@1.764.6`,
+certified. Every metric reproduces the 2026-07-31 run bit for bit: 2026
+**−$1,826,050,568.80**; ten-year **−$17,069,142,980.93**; all ten sweep years,
+poverty, deciles, winners/losers and Gini identical. The headline did not move;
+only now is it proven at exact runtime. Edit record:
+`bills/provenance/s3596-119/compute-recertification-2026-10-22.json`.
+
+## 8b. The certified runs priced a proxy, not the bill (Codex review 2026-11-30, twin 2026-12-12; held 2026-12-13)
+
+S.3596 §2 strikes "$3,000" in IRC §24(d)(1)(B)(i), inserts "$1", and strikes
+the §24(h)(6) $2,500 override, for taxable years beginning after 2025. Both
+build-P runs (2026-07-31 and 2026-10-22), the driver and `reform.json` (until
+#392) and PolicyEngine policy 85587 priced a **$0** threshold. STAT-2 recorded
+the difference and called it economically identical. It is not: a family whose
+phase-in binds gets up to $0.15 less under $1 ($0.60 against $0.45 at $4 of
+earnings; less at either end of the phase-in, such as $0.075 at $0.50). The
+aggregate gap is between zero and $0.15 per such family, so the
+2026 figure (−$1,826.05M, about $1.05M from the −$1.83B rounding edge) cannot be
+shown unchanged by bound alone, and the bound says nothing about the poverty or
+people-gaining figures. Certification was never the issue: the runs are the
+certified stack. The reform is.
+
+*Fixed (#392):*
+1. **The row is held.** It carries `publication_hold: "reform_mismatch"`; both
+   gates withhold any non-null hold, and the card shows a "publication hold"
+   chip and the fixed reason "The modeled reform is not the bill's text."
+2. **The hold is enforced, not typed.** `STATUTE` in `attach_compute.py` holds
+   each provision's reform as its text encodes it. Every row, certified or not,
+   carries the hold exactly when its reform is not that entry; any other hold
+   value is refused; and no row attaches to a provision with no `STATUTE`
+   entry. `_assert_correctness.py` STAT-2 checks that `reform.json` is that
+   entry, and STAT-3 that the archived $0 row is held.
+3. **The driver prices the bill.** `modal_economy.py` now runs $1 and writes
+   `buildP-statutory-*.json`, never over the archived proxy artifacts.
+4. **The certified stack is installable again.** PyPI no longer serves
+   `policyengine-us==1.764.6` and no tag names it; the image and
+   `requirements-tax.txt` install commit `92e6052d`, whose `pyproject.toml`
+   declares 1.764.6. Its dependencies are unpinned, so each driver entrypoint
+   re-runs the archived $0 run in the same batch and records nothing unless it
+   equals `buildP-economy-2026.json` exactly, as written to JSON, and the
+   bill's run measured the same stack and validation.
+
+**Still not verified:** no $1 run exists yet. The held figures stay withheld
+until one reproduces the archive and replaces the row.
+`_assert_results.json` is the 2026-07-31 output and keeps STAT-2's old wording.
 
 ## 9. Verdict
 
