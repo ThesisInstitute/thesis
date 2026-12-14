@@ -1,6 +1,6 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-13",
+  "asOf": "2026-12-14",
   "run": {
     "logAvailable": true,
     "completed": false,
@@ -883,6 +883,6 @@
       "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
     }
   },
-  "generatedAtUtc": "2026-12-13T05:27:32Z",
-  "workflowRun": "49071257995"
+  "generatedAtUtc": "2026-12-14T04:40:19Z",
+  "workflowRun": "49213360841"
 }
