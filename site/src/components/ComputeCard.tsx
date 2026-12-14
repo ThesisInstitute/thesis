@@ -1,4 +1,5 @@
 import type { BillCompute } from "@/data/bills";
+import { isPublishableCompute, WITHHELD_TEXT, withheldReason } from "@/lib/compute-publishability";
 import { renderInline } from "@/lib/render-inline";
 
 const chipBase =
@@ -7,8 +8,9 @@ const chipBase =
 /**
  * One audited model run attached to the provision it prices (issue #45).
  * Shows the mechanical number with its full provenance — model version,
- * dataset build, and whether the model↔data pairing is certified. An
- * uncertified row renders with a warning chip, never silently.
+ * dataset build and certified pairing — only when isPublishableCompute passes
+ * (POLICYENGINE.md §0.2). Any other row renders one of four fixed notices,
+ * chosen by withheldReason, and no text or number from the row.
  */
 function fmtBillions(v: number, decimals = 2): string {
   const sign = v < 0 ? "−" : "+";
@@ -33,8 +35,21 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
+function WithheldCard({ row }: { row: unknown }) {
+  return (
+    <div className="rounded-lg border border-[var(--theme-border)] bg-[var(--theme-bg)] p-4">
+      <div className="mb-2 flex flex-wrap items-center gap-1.5">
+        <span className={`${chipBase} border-[#E5C8C0] bg-[#F9EFEC] text-[#93412A]`}>figures withheld</span>
+      </div>
+      <p className="m-0 text-[0.88rem] leading-[1.6] text-[var(--theme-text-muted)]">
+        {WITHHELD_TEXT[withheldReason(row)]}
+      </p>
+    </div>
+  );
+}
+
 export function ComputeCard({ row }: { row: BillCompute }) {
-  const certified = row.certification?.certified;
+  if (!isPublishableCompute(row)) return <WithheldCard row={row} />;
   const buildLabel = row.dataset
     ? (row.dataset.match(/build[a-z]+/i)?.[0] ?? row.dataset.slice(0, 24))
     : null;
@@ -59,11 +74,7 @@ export function ComputeCard({ row }: { row: BillCompute }) {
             {row.engine}
           </span>
         )}
-        {row.certification && (
-          <span className={`${chipBase} ${certified ? "border-[#BFE3D2] bg-[#EAF7F0] text-[#1C6B4A]" : "border-[#E5C8C0] bg-[#F9EFEC] text-[#93412A]"}`}>
-            {certified ? "certified pairing" : "uncertified pairing"}
-          </span>
-        )}
+        <span className={`${chipBase} border-[#BFE3D2] bg-[#EAF7F0] text-[#1C6B4A]`}>certified pairing</span>
       </div>
       {hasStats && (
         <div className="mb-3 grid grid-cols-2 gap-3 md:grid-cols-4">

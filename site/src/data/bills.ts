@@ -76,17 +76,25 @@ export interface BillCompute {
    * additive contract fields carried by compute rows produced through
    * scripts/tools/policyengine.py. `certification` records whether the
    * model version matches the dataset build's certified pairing; an
-   * uncertified row is inadmissible for a published number.
+   * uncertified row is inadmissible for a published number, so ComputeCard
+   * shows figures only when isPublishableCompute
+   * (@/lib/compute-publishability) passes.
    */
   engine?: string;
   pe_us_version?: string;
   pe_core_version?: string;
   dataset?: string;
   certification?: {
-    certified_model_version?: string;
-    running_model_version?: string;
+    build?: string | null;
+    certified_model_version?: string | null;
+    running_model_version?: string | null;
+    certified_core_version?: string | null;
+    running_core_version?: string | null;
     certified: boolean;
+    warning?: string | null;
   };
+  /** Any non-null value withholds every figure, whatever the certification. */
+  publication_hold?: string | null;
   year?: number;
   region?: string;
   status?: string;
