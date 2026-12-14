@@ -2268,8 +2268,15 @@ def bea_archive_index_check(
             raise ValueError("duplicate key in archive index")
         return obj
 
+    def reject_constant(token: str) -> None:
+        raise ValueError(f"invalid JSON constant {token}")
+
     try:
-        index = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+        index = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=unique_object,
+            parse_constant=reject_constant,
+        )
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None, "the archive index is not UTF-8 JSON"
     if not isinstance(index, dict):
@@ -2340,6 +2347,28 @@ class BeaArchiveCustodyError(Exception):
     """The archive response or URL failed an explicit custody check."""
 
 
+def bea_archive_content_length(headers: http.client.HTTPMessage) -> int | None:
+    """Check every field before the snapshot collapses repeated headers."""
+
+    fields = headers.get_all("Content-Length", [])
+    if fields and "Transfer-Encoding" in headers:
+        raise http.client.HTTPException("both Transfer-Encoding and Content-Length")
+    length = None
+    for field in fields:
+        for part in field.split(","):
+            token = part.strip(" \t")
+            if not re.fullmatch(r"[0-9]+", token):
+                raise http.client.HTTPException("invalid Content-Length")
+            try:
+                size = int(token)
+            except ValueError as exc:  # Python limits decimal conversion length.
+                raise http.client.HTTPException("invalid Content-Length") from exc
+            if length is not None and size != length:
+                raise http.client.HTTPException("conflicting Content-Length fields")
+            length = size
+    return length
+
+
 def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
     """(body, lower-cased headers, retrievedAt, finalUrl), pinned to BEA."""
 
@@ -2350,6 +2379,29 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
             raise BeaArchiveCustodyError(str(exc)) from exc
 
     class ArchiveRedirectHandler(_PinnedRedirectHandler):
+        def http_error_302(
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+        ) -> Any:
+            # urllib parses the raw destination before calling redirect_request.
+            destination = headers.get("Location", headers.get("URI"))
+            if destination is not None:
+                try:
+                    # urlsplit validates the port only when it is accessed.
+                    _ = urllib.parse.urlsplit(destination).port
+                except ValueError as exc:
+                    raise BeaArchiveCustodyError(
+                        f"invalid archive redirect destination: {exc}"
+                    ) from exc
+            return super().http_error_302(req, fp, code, msg, headers)
+
+        http_error_301 = http_error_303 = http_error_302
+        http_error_307 = http_error_308 = http_error_302
+
         def redirect_request(
             self, *args: Any, **kwargs: Any
         ) -> urllib.request.Request | None:
@@ -2369,6 +2421,9 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
     with opener.open(request, timeout=120) as response:
         final_url = response.geturl()
         require_archive_host(final_url)
+        if response.status == 206 or "Content-Range" in response.headers:
+            raise http.client.HTTPException("unexpected partial archive response")
+        declared = bea_archive_content_length(response.headers)
         if (
             urllib.parse.urlsplit(url).path.endswith(".xlsx")
             and len(response.headers.get_all("Last-Modified", [])) > 1
@@ -2378,9 +2433,16 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
             )
         headers = {key.lower(): value for key, value in response.headers.items()}
         body = response.read(BEA_ARCHIVE_MAX_WORKBOOK_BYTES + 1)
+        if len(body) > BEA_ARCHIVE_MAX_WORKBOOK_BYTES:
+            raise BeaArchiveCustodyError("oversized archive response")
         # A bounded HTTPResponse.read can return early at EOF without raising.
-        if len(body) <= BEA_ARCHIVE_MAX_WORKBOOK_BYTES and response.length:
+        if response.length:
             raise http.client.IncompleteRead(body, response.length)
+        # http.client leaves length unset for a comma-separated field.
+        if declared is not None and len(body) != declared:
+            if len(body) < declared:
+                raise http.client.IncompleteRead(body, declared - len(body))
+            raise http.client.HTTPException("archive response exceeds Content-Length")
     return body, headers, retrieved_at, final_url
 
 
@@ -2400,7 +2462,12 @@ def fetch_bea_archive(
         return None, {}, retrieved_at, url, BeaArchiveRefusal(str(exc))
     except (OSError, ValueError, http.client.HTTPException) as exc:
         # urllib can reject a redirect before calling our pinned handler.
-        if isinstance(exc, urllib.error.HTTPError) and 300 <= exc.code < 400:
+        if (
+            isinstance(exc, urllib.error.HTTPError)
+            and exc.code in {301, 302, 303, 307, 308}
+            and exc.headers
+            and (exc.headers.get("Location") or exc.headers.get("URI"))
+        ):
             return None, {}, retrieved_at, url, BeaArchiveRefusal(str(exc))
         return None, {}, retrieved_at, url, f"{type(exc).__name__}: {exc}"
     return body, headers, retrieved_at, final_url, None
@@ -2546,6 +2613,8 @@ def bea_archive_sheet_cells(
                 values = [node for node in cell if _xlsx_local_name(node.tag) == "v"]
                 if len(values) > 1:
                     return None, f"multiple values at {reference!r}"
+                if values and len(values[0]):
+                    return None, f"non-scalar value at {reference!r}"
                 text = values[0].text if values else None
                 cell_type = cell.attrib.get("t")
                 if cell_type == "s":

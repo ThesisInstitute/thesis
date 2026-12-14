@@ -257,18 +257,26 @@ the quarterly seed uses the default `release-calendar` basis.
 The two Table 5.3.5 bindings above have a second route. When a cell stays
 pending past its registered release day, the resolver reads BEA's Data Archive
 copy of the Section 5 workbook in the quarter's `Advance_<Month>-<DD>-<YYYY>`
-folder at `https://apps.bea.gov/histdata/`. A transport failure, including a
-misconfigured proxy or a short index or workbook transfer, defers resolution
-with `SOURCE_UNREACHABLE`. A quarter the index does not yet list also defers.
-The archive leg refuses with `FIRST_PRINT_WINDOW_MISSED` if a host or
-redirect check fails or it cannot verify first-print custody. The index must
-have unique JSON keys, list that folder as the quarter's only advance
-estimate, list no earlier estimate and identify the parent of every
-subfolder. Sheet `T50305-Q` must print the release day on its `Data published`
-line. The workbook must carry one `Last-Modified` timestamp in IMF-fixdate
-format (GMT), with the correct weekday and registered date. Each cell may
-have at most one value element. Numeric values must use ASCII decimal or
-scientific notation, and numeric line identifiers must match exactly.
+folder at `https://apps.bea.gov/histdata/`. Transport failures defer
+resolution with `SOURCE_UNREACHABLE`. These include a misconfigured proxy,
+an unsolicited 206 or `Content-Range`, and a 304 or redirect without a
+destination. For both the index and the workbook, every `Content-Length`
+must be an ASCII decimal count matching the bytes read. Repeated or
+comma-separated counts must agree. Invalid or conflicting lengths, a length
+alongside `Transfer-Encoding`, and incomplete transfers all defer. A quarter
+the index does not yet list also defers.
+The archive leg refuses with `FIRST_PRINT_WINDOW_MISSED` if either response
+exceeds 25,000,000 bytes, a host or redirect destination fails validation,
+or the evidence cannot establish first-print custody. The index must be
+UTF-8 JSON with unique keys and no `NaN` or infinity constants. It must
+list that folder as the quarter's only advance estimate, list no earlier
+estimate and identify the parent of every subfolder. Sheet `T50305-Q` must
+print the release day on its `Data published` line. The workbook must carry
+one `Last-Modified` timestamp in IMF-fixdate format (GMT), with the correct
+weekday and registered date. Each cell may have at most one `<v>` element.
+It must contain no child elements, even for a shared-string index. Numeric
+values must use ASCII decimal or scientific notation, and numeric line
+identifiers must match exactly.
 The resolver also applies its usual binding, release-window, plausibility,
 provenance and catalog checks, each with its own refusal.
 On the 2026 Q2 advance workbook the route reads 4,623.657 and 937.772 USD

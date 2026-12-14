@@ -209,6 +209,14 @@ def test_index_check_defers_a_quarter_with_no_estimate_yet(paths: Any) -> None:
             "not UTF-8 JSON",
             id="nested-duplicate",
         ),
+        *[
+            pytest.param(
+                b'{"unused":' + token.encode() + b"," + INDEX[1:],
+                "not UTF-8 JSON",
+                id=f"non-json-{token}",
+            )
+            for token in ("NaN", "Infinity", "-Infinity")
+        ],
         (b"[]", "not a JSON object"),
         (_index(None, MainName="Regional"), "names 'Regional'"),
         (_index(None, FolderPattern="GDP\\x"), "folder pattern"),
@@ -236,6 +244,11 @@ def test_index_check_defers_a_quarter_with_no_estimate_yet(paths: Any) -> None:
         (
             _index([*_q2_paths(), QUARTER_ROOT + "Advance_July-31-2026"]),
             "not exactly the registered 'Advance_July-30-2026'",
+        ),
+        pytest.param(
+            _index([*_q2_paths(), QUARTER_ROOT + "Advance_July-30-2026"]),
+            "not exactly the registered 'Advance_July-30-2026'",
+            id="duplicate-advance",
         ),
         (
             _index([QUARTER_ROOT + "Second_August-26-2026"]),
@@ -327,6 +340,7 @@ def test_posting_gate(header: str | None, refused: bool) -> None:
         (RELEASE_DAY, "Thu, 30 Jul 2026 22:00:00 -0400"),
         (RELEASE_DAY, "Thu, 30 Jul 2026 13:48:02 +0000"),
         (RELEASE_DAY, "Thu, 30 Jul 2026 13:48:02 GMT , Fri, 31 Jul 2026 13:48:02 GMT"),
+        pytest.param(RELEASE_DAY, "Thu, 30 Jul 0026 13:48:02 GMT", id="small-year"),
         (RELEASE_DAY, "Fri, 30 Jul 2026 13:48:02 GMT"),
         (RELEASE_DAY, "Thu, ３0 Jul 2026 13:48:02 GMT"),
         (RELEASE_DAY, "Thu, 30 Jul 2026 13:48:02 GMT "),
@@ -525,6 +539,11 @@ def test_workbook_reader_matches_exact_numeric_and_normalized_text_lines(
             ),
             "unit",
         ),
+        pytest.param(
+            _workbook(_table(A2=_table()["A2"] + ", except line 2, in billions")),
+            "unit",
+            id="unit-exception",
+        ),
         (_workbook(_table(A3="Quarterly data from 2026Q1 to 2026Q1")), "span"),
         (_workbook(_table(A3=None)), "span"),
         (_workbook(_table(A5="Data published July 29, 2026")), "July 29"),
@@ -537,6 +556,11 @@ def test_workbook_reader_matches_exact_numeric_and_normalized_text_lines(
         (_workbook(_table(D8="2026Q2")), "2026Q2 archive column, found 2"),
         (_workbook(_table(D8="2026Q3")), "not the table's newest"),
         (_workbook(_table(F8="2026Q3")), "not the table's newest"),
+        pytest.param(
+            _workbook(_table(F8="2025Q4")),
+            "not the table's newest",
+            id="older-trailing-quarter",
+        ),
         (_workbook(_table(A11="2")), "line 2 row, found 2"),
         (_workbook(_table(A10=None)), "line 2 row, found 0"),
         (
@@ -546,8 +570,6 @@ def test_workbook_reader_matches_exact_numeric_and_normalized_text_lines(
         (_workbook(_table(B10="Residential")), "is 'Residential'"),
         (_workbook(_table(C10="A009RC")), "series code 'A009RC'"),
         (_workbook(_table(E10=".....")), "not numeric"),
-        (_workbook(_table(E10=None)), "not numeric"),
-        (_workbook(_table(E10=("b", "1"))), "not numeric"),
         (_workbook(_table(E10=-1.0)), "nonnegative finite"),
         (_workbook(_table(E10=4623657.25)), "4623657.25 million"),
         (
@@ -599,6 +621,24 @@ def test_workbook_reader_refuses(raw: bytes, fragment: str) -> None:
     assert refusal is not None and fragment in refusal
 
 
+@pytest.mark.parametrize(
+    ("reference", "series", "replacement"),
+    [
+        ("E10", NONRES, None),
+        ("E10", NONRES, "4623657"),
+        ("E10", NONRES, ("b", "1")),
+        ("E26", RD, None),
+        ("E26", RD, "937772"),
+        ("E26", RD, ("b", "1")),
+    ],
+)
+def test_target_requires_a_numeric_cell(
+    reference: str, series: str, replacement: Any
+) -> None:
+    reading, refusal = _read(_workbook(_table(**{reference: replacement})), series)
+    assert reading is None and refusal and "not numeric" in refusal
+
+
 def _shared_publication(index: int | str, line: str) -> bytes:
     return _workbook(
         _table(A5=("s", str(index))),
@@ -629,9 +669,28 @@ def test_workbook_reader_refuses_multiple_values_in_one_cell() -> None:
     assert _read(_workbook(sheet_xml=sheet)) == (None, "multiple values at 'E10'")
 
 
+@pytest.mark.parametrize("markup", ["4623657<v>4789123</v>", "4623657.0<x/>1"])
+def test_workbook_reader_refuses_markup_in_value(markup: str) -> None:
+    sheet = _sheet_xml(_table(), frozenset()).replace(
+        "<v>4623657.0</v>", f"<v>{markup}</v>"
+    )
+    assert _read(_workbook(sheet_xml=sheet)) == (None, "non-scalar value at 'E10'")
+
+
+def test_workbook_reader_refuses_markup_in_shared_string_index() -> None:
+    sheet = _sheet_xml(_table(A5=("s", "0")), frozenset()).replace(
+        "<v>0</v>", "<v>0<x/>1</v>"
+    )
+    strings = f"<sst><si><t>{_table()['A5']}</t></si></sst>"
+    raw = _workbook(sheet_xml=sheet, extra={"xl/sharedStrings.xml": strings})
+    assert _read(raw) == (None, "non-scalar value at 'A5'")
+
+
 def test_workbook_reader_refuses_oversized_input(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    assert resolve_pending.BEA_ARCHIVE_MAX_WORKBOOK_BYTES == 25_000_000
+    assert resolve_pending.BEA_ARCHIVE_MAX_EXPANDED_BYTES == 100_000_000
     oversized = b"PK\x03\x04" + b"\0" * resolve_pending.BEA_ARCHIVE_MAX_WORKBOOK_BYTES
     assert _read(oversized) == (
         None,
@@ -642,6 +701,12 @@ def test_workbook_reader_refuses_oversized_input(
         None,
         "the archive workbook expands beyond the 100 MB limit",
     )
+
+
+def test_archive_sheet_xml_limit() -> None:
+    sheet = _sheet_xml(_table(), frozenset()).ljust(10_000_001)
+    reading, refusal = _read(_workbook(sheet_xml=sheet))
+    assert reading is None and refusal and "exceeds size limit" in refusal
 
 
 def test_workbook_reader_refuses_an_unreviewed_transform() -> None:
@@ -935,6 +1000,17 @@ def test_an_unposted_quarter_defers(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("responses", "fragment"),
     [
+        pytest.param(
+            {
+                INDEX_URL: (
+                    _index([QUARTER_ROOT + "Second_August-26-2026"]),
+                    INDEX_HEADERS,
+                ),
+                WORKBOOK_URL: (WORKBOOK, WORKBOOK_HEADERS),
+            },
+            "Advance folders [], not exactly",
+            id="second-only",
+        ),
         (
             {INDEX_URL: (INDEX, INDEX_HEADERS, INDEX_URL + "&x=1")},
             "the index request landed on",
@@ -1016,36 +1092,36 @@ def test_the_host_pin_holds_before_any_request() -> None:
     assert "not in adapter allowlist" in error
 
 
+_LOOPBACK_BODIES = {"INDEX": INDEX, "WORKBOOK": _workbook()}
+
+
 def _loopback_first_print(
-    monkeypatch: pytest.MonkeyPatch, failure: str
+    monkeypatch: pytest.MonkeyPatch,
+    resource: str,
+    *,
+    status: int = 200,
+    headers: tuple[tuple[str, str], ...] = (),
+    body: bytes | None = None,
+    query: bool = False,
 ) -> tuple[Any, str, str]:
+    """Vary one response and serve a valid, small body for the other."""
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - HTTP handler API
-            resource = "index" if self.path.startswith("/index?") else "workbook"
-            if failure == f"{resource} redirect" or failure == "ftps redirect":
-                self.send_response(302)
-                scheme = "ftps" if failure == "ftps redirect" else "https"
-                self.send_header(
-                    "Location", f"{scheme}://localhost:{server.server_port}/"
-                )
-                self.end_headers()
-                return
-            self.send_response(200)
-            body = INDEX if resource == "index" else WORKBOOK
-            if resource == "workbook":
-                if failure.startswith("duplicate timestamp"):
-                    # A dict alone would keep only the second, in-window date.
-                    self.send_header("Last-Modified", "Fri, 31 Jul 2026 13:48:02 GMT")
-                    body = _workbook()
+            name = "INDEX" if self.path.startswith("/index?") else "WORKBOOK"
+            raw = _LOOPBACK_BODIES[name]
+            fields = headers if name == resource else ()
+            if name == resource and body is not None:
+                raw = body
+            self.send_response(status if name == resource else 200)
+            for key, value in fields:
+                self.send_header(key, value)
+            if name == "WORKBOOK":
                 self.send_header("last-modified", WORKBOOK_HEADERS["last-modified"])
-            length = len(body)
-            if failure == f"short {resource}":
-                length += 1
-            elif resource == "workbook" and failure == "truncated workbook":
-                body = body[:-1]
-            self.send_header("Content-Length", str(length))
+            if not any(key.lower() == "content-length" for key, _ in fields):
+                self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(raw)
 
     with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
         origin = f"http://127.0.0.1:{server.server_port}"
@@ -1057,7 +1133,7 @@ def _loopback_first_print(
         )
         monkeypatch.setattr(resolve_pending, "BEA_ARCHIVE_INDEX_URL", origin + "/index")
         monkeypatch.setattr(resolve_pending, "BEA_ARCHIVE_FILES_URL", origin + "/files")
-        if failure == "duplicate timestamp with query":
+        if query:
             workbook_url = resolve_pending.bea_archive_workbook_url
             monkeypatch.setattr(
                 resolve_pending,
@@ -1083,35 +1159,8 @@ def _loopback_first_print(
             thread.join()
 
 
-@pytest.mark.parametrize(
-    ("failure", "resource"),
-    [
-        ("truncated workbook", "WORKBOOK"),
-        ("short workbook", "WORKBOOK"),
-        ("short index", "INDEX"),
-    ],
-)
-def test_incomplete_archive_transfer_defers(
-    monkeypatch: pytest.MonkeyPatch, failure: str, resource: str
-) -> None:
-    result = _loopback_first_print(monkeypatch, failure)
-    _assert_fetch_failed(result, resource, "IncompleteRead:")
-
-
-@pytest.mark.parametrize(
-    ("failure", "fragment"),
-    [
-        ("index redirect", "not in adapter allowlist"),
-        ("workbook redirect", "not in adapter allowlist"),
-        ("ftps redirect", "HTTP Error 302"),
-        ("duplicate timestamp", "multiple Last-Modified headers"),
-        ("duplicate timestamp with query", "multiple Last-Modified headers"),
-    ],
-)
-def test_archive_http_custody_refusals(
-    monkeypatch: pytest.MonkeyPatch, failure: str, fragment: str
-) -> None:
-    capture, head, detail = _loopback_first_print(monkeypatch, failure)
+def _assert_http_custody_refusal(result: tuple[Any, str, str], fragment: str) -> None:
+    capture, head, detail = result
     assert capture is None and head == MISSED
     assert fragment in detail
     ref = f"{NONRES}.2026_q2.first_print"
@@ -1122,6 +1171,160 @@ def test_archive_http_custody_refusals(
         "refused",
         "FIRST_PRINT_WINDOW_MISSED",
     )
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize("truncate", [True, False], ids=["truncated", "short"])
+def test_incomplete_archive_transfer_defers(
+    monkeypatch: pytest.MonkeyPatch, resource: str, truncate: bool
+) -> None:
+    raw = INDEX if resource == "INDEX" else WORKBOOK
+    # A complete workbook exactly at the cap can still owe a declared byte.
+    monkeypatch.setattr(
+        resolve_pending, "BEA_ARCHIVE_MAX_WORKBOOK_BYTES", len(WORKBOOK)
+    )
+    length = len(raw) if truncate else len(raw) + 1
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        headers=(("Content-Length", str(length)),),
+        body=raw[:-1] if truncate else raw,
+    )
+    _assert_fetch_failed(result, resource, "IncompleteRead:")
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize(
+    ("lengths", "error"),
+    [
+        (("{size}", "{more}"), "HTTPException:"),
+        (("{size}, {more}",), "HTTPException:"),
+        (("invalid",), "HTTPException:"),
+        (("{more}, {more}",), "IncompleteRead:"),
+        (("{less}, {less}",), "HTTPException:"),
+    ],
+    ids=["conflicting", "coalesced-conflict", "invalid", "short", "excess"],
+)
+def test_bad_content_length_defers(
+    monkeypatch: pytest.MonkeyPatch, resource: str, lengths: tuple[str, ...], error: str
+) -> None:
+    # The complete body is parseable even when the headers contradict it.
+    size = len(_LOOPBACK_BODIES[resource])
+    headers = tuple(
+        ("Content-Length", field.format(size=size, more=size + 1, less=size - 1))
+        for field in lengths
+    )
+    result = _loopback_first_print(monkeypatch, resource, headers=headers)
+    _assert_fetch_failed(result, resource, error)
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+def test_equal_coalesced_lengths_resolve(
+    monkeypatch: pytest.MonkeyPatch, resource: str
+) -> None:
+    size = len(_LOOPBACK_BODIES[resource])
+    capture, _, _ = _loopback_first_print(
+        monkeypatch, resource, headers=(("Content-Length", f"{size}, {size}"),)
+    )
+    assert capture is not None and capture.value == 4623.657
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+def test_length_with_transfer_encoding_defers(
+    monkeypatch: pytest.MonkeyPatch, resource: str
+) -> None:
+    raw = _LOOPBACK_BODIES[resource]
+    # Send a valid chunk so the ambiguity alone prevents a resolution.
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        headers=(("Content-Length", str(len(raw))), ("Transfer-Encoding", "chunked")),
+        body=f"{len(raw):x}\r\n".encode() + raw + b"\r\n0\r\n\r\n",
+    )
+    _assert_fetch_failed(result, resource, "HTTPException:")
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+def test_oversized_archive_response_refuses(
+    monkeypatch: pytest.MonkeyPatch, resource: str
+) -> None:
+    cap = max(map(len, _LOOPBACK_BODIES.values()))
+    monkeypatch.setattr(resolve_pending, "BEA_ARCHIVE_MAX_WORKBOOK_BYTES", cap)
+    raw = _LOOPBACK_BODIES[resource].ljust(cap + 2)
+    result = _loopback_first_print(monkeypatch, resource, body=raw)
+    _assert_http_custody_refusal(result, "oversized")
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize("status", [206, 200])
+def test_unsolicited_partial_response_defers(
+    monkeypatch: pytest.MonkeyPatch, resource: str, status: int
+) -> None:
+    # Either signal alone makes an otherwise valid response incomplete.
+    size = len(_LOOPBACK_BODIES[resource])
+    content_range = ("Content-Range", f"bytes 0-{size - 1}/{size + 1}")
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=status,
+        headers=(content_range,) if status == 200 else (),
+    )
+    _assert_fetch_failed(result, resource, "HTTPException:")
+
+
+@pytest.mark.parametrize("status", [304, 302])
+def test_http_error_without_destination_defers(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    result = _loopback_first_print(monkeypatch, "INDEX", status=status, body=b"")
+    _assert_fetch_failed(result, "INDEX", f"HTTPError: HTTP Error {status}")
+
+
+@pytest.mark.parametrize(
+    ("resource", "status", "header", "destination", "fragment"),
+    [
+        ("INDEX", 302, "Location", "https://localhost/", "not in adapter allowlist"),
+        ("WORKBOOK", 302, "Location", "https://localhost/", "not in adapter allowlist"),
+        ("INDEX", 302, "Location", "ftps://localhost/", "HTTP Error 302"),
+        ("INDEX", 302, "Location", "https://[invalid", "redirect"),
+        ("INDEX", 302, "Location", "https://127.0.0.1:bad/", "redirect"),
+        ("INDEX", 301, "URI", "https://[invalid", "redirect"),
+        ("INDEX", 303, "Location", "https://[invalid", "redirect"),
+        ("INDEX", 307, "Location", "https://[invalid", "redirect"),
+        ("INDEX", 308, "Location", "https://[invalid", "redirect"),
+    ],
+)
+def test_archive_http_custody_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+    resource: str,
+    status: int,
+    header: str,
+    destination: str,
+    fragment: str,
+) -> None:
+    result = _loopback_first_print(
+        monkeypatch, resource, status=status, headers=((header, destination),), body=b""
+    )
+    _assert_http_custody_refusal(result, fragment)
+
+
+@pytest.mark.parametrize(
+    ("first", "query"),
+    [
+        ("Fri, 31 Jul 2026 13:48:02 GMT", False),
+        ("Fri, 31 Jul 2026 13:48:02 GMT", True),
+        (WORKBOOK_HEADERS["last-modified"], False),
+    ],
+    ids=["different", "with-query", "identical"],
+)
+def test_duplicate_workbook_timestamp_refuses(
+    monkeypatch: pytest.MonkeyPatch, first: str, query: bool
+) -> None:
+    # A dict alone would keep only the second, in-window date.
+    result = _loopback_first_print(
+        monkeypatch, "WORKBOOK", headers=(("Last-Modified", first),), query=query
+    )
+    _assert_http_custody_refusal(result, "multiple Last-Modified headers")
 
 
 # --- the main loop -------------------------------------------------------------
@@ -1297,12 +1500,38 @@ def test_main_never_reads_the_archive_for_the_ita_stem(
     ) in output
 
 
-def test_main_refuses_a_registration_whose_window_is_not_the_release_day(
+def test_main_refuses_a_changed_archive_binding_before_fetch(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     ref, envelope, forecast = _registration(NONRES)
+    envelope["contract"]["sourceBinding"]["field"] = "other"
+    _run_main(
+        monkeypatch,
+        [(ref, envelope, forecast)],
+        today=dt.date(2026, 8, 7),
+        now="2026-08-07T15:00:00Z",
+        archive=lambda *_args: pytest.fail("a changed binding must refuse first"),
+    )
+
+    assert resolve_pending.main() == 0
+
+    output = capsys.readouterr().out
+    assert "BINDING/ADAPTER MISMATCH" in output and ref in output
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [("2026-07-30", "2026-07-31"), ("2026-07-29", "2026-07-30")],
+)
+def test_main_refuses_a_registration_whose_window_is_not_the_release_day(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    start: str,
+    end: str,
+) -> None:
+    ref, envelope, forecast = _registration(NONRES)
     binding = envelope["contract"]["sourceBinding"]
-    binding["expectedReleaseWindow"] = {"start": "2026-07-30", "end": "2026-07-31"}
+    binding["expectedReleaseWindow"] = {"start": start, "end": end}
     _run_main(
         monkeypatch,
         [(ref, envelope, forecast)],
