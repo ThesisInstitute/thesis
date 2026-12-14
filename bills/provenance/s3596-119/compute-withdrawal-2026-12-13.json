@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "thesis_bill_compute_edit_v1",
+  "billSlug": "s3596-119",
+  "editedAt": "2026-12-13",
+  "reason": "The page showed this row's figures under an \"uncertified pairing\" chip as \"claimed-tier evidence\". The bill row's certification block reads certified: false (the attach_compute.py registry entry it came from said true), so POLICYENGINE.md §0.2 makes it inadmissible for a published number; and the run priced a $0 refundable CTC phase-in threshold where S.3596 §2 sets $1. This edit removes the row from the bill and its entry from the attach_compute.py registry, so the bill page's compute card and its figures go, and attach's default registry path no longer restores the row (an explicit attach_compute.py --row still can). PR #392 proposes re-attaching it on publication hold behind a gate that withholds held and uncertified rows.",
+  "previousBill": {
+    "commit": "4417984e1ac42080c99c714fdc3b8752b112eeb6",
+    "path": "bills/s3596-119.json",
+    "sha256": "9ed0283aee4a7b9030b7fd3bc7bc73594bdb411f40c79db2759a9ae1b45aedb4"
+  },
+  "editedBill": {
+    "path": "bills/s3596-119.json",
+    "sha256": "999aa3cd466b940fb5e070ce2dbc9ce5ac9b9362d656b46babaedfc97e70ba81"
+  },
+  "changedFields": [
+    "provisions[0].compute"
+  ],
+  "analysisUnchanged": true,
+  "figuresWithdrawn": {
+    "budgetary_impact_2026": -1826050568.8,
+    "ten_year_budgetary_impact": -17069142980.93,
+    "certification": {
+      "certified_model_version": "1.764.6",
+      "running_model_version": "1.764.6",
+      "certified": false
+    },
+    "reform": {
+      "gov.irs.credits.ctc.refundable.phase_in.threshold": {
+        "2026-01-01.2100-12-31": 0
+      }
+    },
+    "note": "Removed from the page, not from the record: the run's artifacts stay in bills/stronger-start-working-families-act/."
+  },
+  "registryUpdated": {
+    "path": "scripts/tools/attach_compute.py",
+    "removed": "ROWS[(\"s3596-119\", 0)]"
+  },
+  "dependentsUnchanged": [
+    {
+      "path": "site/src/data/forecast-examples/auto-2026-08-06-d0a380fa4996322d24962c1c9817c9f0f443e2852a61b2144e7c3825ec76cecd.ts",
+      "forecast": "spm-child-poverty-rate-cy2027-threshold-one-dollar",
+      "dependency": "This registered conditional forecast (2026-08-06) applies the run's 2026 child-poverty effect, -0.1966 pp rounded to -0.2 pp, as its only update to a 13.4% persistence prior, giving 13.2%. Its reasoning names the $0 threshold as an approximation to the bill's $1. The bill page's Child SPM poverty (CY2027) tab shows the gap to the current-law arm as \"13.4% - 13.2% = 0.2%\", with the note in site/src/data/conditional-groups.ts calling it the forecasted effect of the $1 threshold.",
+      "status": "Unchanged by this edit: the forecast is a registered record, and how a registered forecast that used this run is shown is a separate question."
+    }
+  ],
+  "bindingUpdated": {
+    "path": "scripts/bill_forecast_bindings.json",
+    "field": "bills.s3596-119.artifactSha256",
+    "from": "9ed0283aee4a7b9030b7fd3bc7bc73594bdb411f40c79db2759a9ae1b45aedb4",
+    "to": "999aa3cd466b940fb5e070ce2dbc9ce5ac9b9362d656b46babaedfc97e70ba81"
+  }
+}

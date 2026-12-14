@@ -2,7 +2,7 @@
   "schemaVersion": "thesis_bill_forecast_bindings_v1",
   "bills": {
     "s3596-119": {
-      "artifactSha256": "9ed0283aee4a7b9030b7fd3bc7bc73594bdb411f40c79db2759a9ae1b45aedb4",
+      "artifactSha256": "999aa3cd466b940fb5e070ce2dbc9ce5ac9b9362d656b46babaedfc97e70ba81",
       "sourceTextSha256": "c45170c8e73d94d2d9b542135dc9e0abba2361fb0d9658422788fc3e3d865352",
       "sourceUrl": "https://www.congress.gov/119/bills/s3596/BILLS-119s3596is.xml",
       "pairs": [

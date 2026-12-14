@@ -2773,6 +2773,15 @@ export const WITNESSED_CUSTODY_ROOTS: WitnessedCustodyRootMap =
       "tsaGenTime": "2026-07-10T06:06:00Z",
       "witnessDigest": "records/2026-07-10/digest-29072912548-1.json"
     },
+    "6b83b9685c217e83aa009a184eb33ccbaa3964be2899b0685ed8c7734b0e082a": {
+      "coverage": "direct",
+      "custodyInventoryVersion": 2,
+      "earliestWitnessedAt": "2026-12-14T04:24:41Z",
+      "headlineEligible": false,
+      "inventoryStatus": "complete",
+      "tsaGenTime": "2026-12-14T04:24:41Z",
+      "witnessDigest": "records/2026-12-14/digest-49211624471-1.json"
+    },
     "6b8afe77b5e1f8c76b08a0e6e9613c0a63ff77d0d314caec53c7598422796fd5": {
       "coverage": "direct",
       "custodyInventoryVersion": 2,

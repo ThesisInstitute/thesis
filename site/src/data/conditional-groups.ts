@@ -55,7 +55,10 @@ export const CONDITIONAL_GROUPS: ConditionalGroup[] = [
       "threshold on CY2027 child SPM poverty — published before Congress " +
       "decides, resolving against the first revised-methodology CY2027 " +
       "print by the registered 2028-12-31 bound. An intermediate " +
-      "enactment (say, a $500 threshold) resolves neither arm.",
+      "enactment (say, a $500 threshold) resolves neither arm. The gap's " +
+      "size rests on one input: a PolicyEngine estimate for 2026 from a " +
+      "run that priced a $0 threshold in place of the bill's $1, rounded " +
+      "and applied to the 2024 print carried forward (13.4%).",
     nonExhaustivePair: true,
   },
   {
