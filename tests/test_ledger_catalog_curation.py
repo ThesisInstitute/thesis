@@ -390,6 +390,24 @@ def test_gh_api_preserves_the_get_command_and_error(monkeypatch, stderr) -> None
     assert rp._is_github_not_found(caught.value) == ("HTTP 404" in stderr)
 
 
+def test_gh_api_preserves_an_ordinary_body_request(monkeypatch) -> None:
+    # Only the two filing POSTs ask for headers; every other write keeps its
+    # command, its strict decoding and its plain JSON response.
+    endpoint = f"repos/{REPO}/git/blobs"
+    body = {"content": "test"}
+
+    def run(command, **kwargs):
+        assert command == ["gh", "api", "--input", "-", "-X", "POST", endpoint]
+        assert kwargs == {
+            "input": json.dumps(body), "capture_output": True, "text": True,
+            "timeout": None,
+        }
+        return subprocess.CompletedProcess(command, 0, stdout="{}\n")
+
+    monkeypatch.setattr(rp.subprocess, "run", run)
+    assert rp._gh_api("-X", "POST", endpoint, input_body=body) == "{}\n"
+
+
 @pytest.mark.parametrize(
     "stdout, status",
     [
@@ -421,8 +439,10 @@ def test_gh_api_takes_the_post_error_status_only_from_the_status_line(
         (None, "net/http: timeout awaiting response headers", _UNCONFIRMED),
         (None, "", _UNCONFIRMED),
         (200, "", _UNCONFIRMED),
-        (301, "", _UNCONFIRMED),
-        (307, "", _UNCONFIRMED),
+        # gh exits 1 on a redirect it does not follow, as on any status > 299.
+        (301, "gh: HTTP 301\n", _UNCONFIRMED),
+        (307, "gh: HTTP 307\n", _UNCONFIRMED),
+        (308, "gh: HTTP 308\n", _UNCONFIRMED),
         (403, "gh: Forbidden (HTTP 403)\nThis API needs the repo scope.", _FAILED),
         (404, "gh: HTTP 404", _FAILED),
         (422, "gh: Validation Failed (HTTP 422)\n", _FAILED),
@@ -430,7 +450,8 @@ def test_gh_api_takes_the_post_error_status_only_from_the_status_line(
         (504, "gh: Gateway Timeout (HTTP 504)\n", _UNCONFIRMED),
     ],
     ids=[
-        "timeout", "no-status", "200", "301", "307", "403", "404", "422", "502", "504",
+        "timeout", "no-status", "200", "301", "307", "308", "403", "404", "422",
+        "502", "504",
     ],
 )
 def test_filing_post_reports_only_a_4xx_as_rejected(
@@ -550,9 +571,9 @@ def test_filing_post_decodes_malformed_output_from_a_real_child(
     monkeypatch.setattr(rp.subprocess, "run", run)
     report(clock)
     (post,) = posts
-    assert "--include" in post
     endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
-    assert post[-1] == endpoint
+    # Without --input - gh would send an empty body.
+    assert post == ["gh", "api", "--input", "-", "--include", "-X", "POST", endpoint]
     out = capsys.readouterr().out
     _assert_filing_outcome(out, expected)
     if expected == _FILED:
