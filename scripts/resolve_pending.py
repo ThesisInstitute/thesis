@@ -2390,9 +2390,20 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
             # urllib parses the raw destination before calling redirect_request.
             destination = headers.get("Location", headers.get("URI"))
             if destination is not None:
+                # urljoin can read a blank or hostless destination as this same
+                # URL, and urllib would then ask for it again.
+                if not destination.strip():
+                    raise http.client.HTTPException(
+                        "blank archive redirect destination"
+                    )
                 try:
+                    parsed = urllib.parse.urlsplit(destination)
+                    if (
+                        parsed.scheme or destination.startswith("//")
+                    ) and not parsed.hostname:
+                        raise ValueError(f"no host in {destination!r}")
                     # urlsplit validates the port only when it is accessed.
-                    _ = urllib.parse.urlsplit(destination).port
+                    _ = parsed.port
                 except ValueError as exc:
                     raise BeaArchiveCustodyError(
                         f"invalid archive redirect destination: {exc}"
@@ -19501,7 +19512,8 @@ def _main() -> int:
             if binding.get("expectedReleaseWindow") != expected_window:
                 print(
                     "  FORECAST/REGISTERED RELEASE DATE MISMATCH "
-                    f"(refusing): {ref} — forecast {release_day} is outside "
+                    f"(refusing): {ref} — the registered window must be exactly "
+                    f"{expected_window!r}, got "
                     f"{binding.get('expectedReleaseWindow')!r}"
                 )
                 continue
@@ -19560,7 +19572,8 @@ def _main() -> int:
             if binding.get("expectedReleaseWindow") != expected_window:
                 print(
                     "  FORECAST/REGISTERED RELEASE DATE MISMATCH "
-                    f"(refusing): {ref} — forecast {release_day} is outside "
+                    f"(refusing): {ref} — the registered window must be exactly "
+                    f"{expected_window!r}, got "
                     f"{binding.get('expectedReleaseWindow')!r}"
                 )
                 continue

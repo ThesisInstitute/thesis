@@ -1108,12 +1108,16 @@ def _loopback_first_print(
     headers: tuple[tuple[str, str], ...] = (),
     body: bytes | None = None,
     query: bool = False,
+    declare_length: bool = True,
+    requested: list[str] | None = None,
 ) -> tuple[Any, str, str]:
     """Vary one response and serve a valid, small body for the other."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - HTTP handler API
             name = "INDEX" if self.path.startswith("/index?") else "WORKBOOK"
+            if requested is not None:
+                requested.append(name)
             raw = _LOOPBACK_BODIES[name]
             fields = headers if name == resource else ()
             if name == resource and body is not None:
@@ -1123,7 +1127,9 @@ def _loopback_first_print(
                 self.send_header(key, value)
             if name == "WORKBOOK":
                 self.send_header("last-modified", WORKBOOK_HEADERS["last-modified"])
-            if not any(key.lower() == "content-length" for key, _ in fields):
+            if (declare_length or name != resource) and not any(
+                key.lower() == "content-length" for key, _ in fields
+            ):
                 self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -1224,13 +1230,68 @@ def test_bad_content_length_defers(
 
 
 @pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
-def test_equal_coalesced_lengths_resolve(
-    monkeypatch: pytest.MonkeyPatch, resource: str
+@pytest.mark.parametrize(
+    "lengths", [("{size}, {size}",), ("{size}", "{size}")], ids=["one-field", "two"]
+)
+def test_equal_repeated_lengths_resolve(
+    monkeypatch: pytest.MonkeyPatch, resource: str, lengths: tuple[str, ...]
 ) -> None:
     size = len(_LOOPBACK_BODIES[resource])
     capture, _, _ = _loopback_first_print(
-        monkeypatch, resource, headers=(("Content-Length", f"{size}, {size}"),)
+        monkeypatch,
+        resource,
+        headers=tuple(("Content-Length", field.format(size=size)) for field in lengths),
     )
+    assert capture is not None and capture.value == 4623.657
+
+
+def _chunked(raw: bytes) -> bytes:
+    half = len(raw) // 2
+    chunks = (raw[:half], raw[half:], b"")
+    return b"".join(f"{len(part):x}\r\n".encode() + part + b"\r\n" for part in chunks)
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize("chunked", [False, True], ids=["close-delimited", "chunked"])
+def test_complete_response_without_a_length_resolves(
+    monkeypatch: pytest.MonkeyPatch, resource: str, chunked: bool
+) -> None:
+    raw = _LOOPBACK_BODIES[resource]
+    capture, _, _ = _loopback_first_print(
+        monkeypatch,
+        resource,
+        headers=(("Transfer-Encoding", "chunked"),) if chunked else (),
+        body=_chunked(raw) if chunked else raw,
+        declare_length=False,
+    )
+    assert capture is not None and capture.value == 4623.657
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize("missing", [5, 9], ids=["no-final-chunk", "inside-a-chunk"])
+def test_truncated_chunked_response_defers(
+    monkeypatch: pytest.MonkeyPatch, resource: str, missing: int
+) -> None:
+    # The last five bytes are the zero chunk that ends the body.
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        headers=(("Transfer-Encoding", "chunked"),),
+        body=_chunked(_LOOPBACK_BODIES[resource])[:-missing],
+        declare_length=False,
+    )
+    _assert_fetch_failed(result, resource, "IncompleteRead:")
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+def test_complete_response_at_the_cap_resolves(
+    monkeypatch: pytest.MonkeyPatch, resource: str
+) -> None:
+    cap = max(map(len, _LOOPBACK_BODIES.values()))
+    monkeypatch.setattr(resolve_pending, "BEA_ARCHIVE_MAX_WORKBOOK_BYTES", cap)
+    raw = _LOOPBACK_BODIES[resource].ljust(cap)
+    capture, _, _ = _loopback_first_print(monkeypatch, resource, body=raw)
+    assert len(raw) == cap
     assert capture is not None and capture.value == 4623.657
 
 
@@ -1283,6 +1344,55 @@ def test_http_error_without_destination_defers(
 ) -> None:
     result = _loopback_first_print(monkeypatch, "INDEX", status=status, body=b"")
     _assert_fetch_failed(result, "INDEX", f"HTTPError: HTTP Error {status}")
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        (("Location", ""),),
+        (("Location", "\f"),),
+        (("URI", ""),),
+        (("Location", ""), ("URI", "https://localhost/")),
+    ],
+    ids=["location", "form-feed", "uri", "location-before-uri"],
+)
+def test_blank_redirect_destination_defers_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+    resource: str,
+    headers: tuple[tuple[str, str], ...],
+) -> None:
+    requested: list[str] = []
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=302,
+        headers=headers,
+        body=b"",
+        requested=requested,
+    )
+    _assert_fetch_failed(result, resource, "HTTPException: blank archive redirect")
+    assert requested.count(resource) == 1
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize("destination", ["http://", "https://", "https:", "//", "///"])
+def test_hostless_redirect_destination_refuses_at_once(
+    monkeypatch: pytest.MonkeyPatch, resource: str, destination: str
+) -> None:
+    requested: list[str] = []
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=302,
+        headers=(("Location", destination),),
+        body=b"",
+        requested=requested,
+    )
+    _assert_http_custody_refusal(
+        result, "invalid archive redirect destination: no host"
+    )
+    assert requested.count(resource) == 1
 
 
 @pytest.mark.parametrize(
@@ -1525,6 +1635,9 @@ def test_main_refuses_a_changed_archive_binding_before_fetch(
 
 
 @pytest.mark.parametrize(
+    "today", [RELEASE_DAY, dt.date(2026, 8, 7)], ids=["release-day", "archive"]
+)
+@pytest.mark.parametrize(
     ("start", "end"),
     [("2026-07-30", "2026-07-31"), ("2026-07-29", "2026-07-30")],
 )
@@ -1533,6 +1646,7 @@ def test_main_refuses_a_registration_whose_window_is_not_the_release_day(
     capsys: pytest.CaptureFixture[str],
     start: str,
     end: str,
+    today: dt.date,
 ) -> None:
     ref, envelope, forecast = _registration(NONRES)
     binding = envelope["contract"]["sourceBinding"]
@@ -1540,15 +1654,20 @@ def test_main_refuses_a_registration_whose_window_is_not_the_release_day(
     _run_main(
         monkeypatch,
         [(ref, envelope, forecast)],
-        today=dt.date(2026, 8, 7),
-        now="2026-08-07T15:00:00Z",
+        today=today,
+        now=f"{today}T15:00:00Z",
         archive=lambda *_args: pytest.fail("a drifted window must refuse first"),
     )
 
     assert resolve_pending.main() == 0
 
     output = capsys.readouterr().out
-    assert f"  FORECAST/REGISTERED RELEASE DATE MISMATCH (refusing): {ref}" in output
+    expected = {"start": "2026-07-30", "end": "2026-07-30"}
+    assert (
+        f"  FORECAST/REGISTERED RELEASE DATE MISMATCH (refusing): {ref} — the "
+        f"registered window must be exactly {expected!r}, got "
+        f"{binding['expectedReleaseWindow']!r}\n"
+    ) in output
 
 
 @pytest.mark.parametrize(
