@@ -2373,7 +2373,8 @@ def _bea_archive_request_key(address: str) -> str:
     """The resource an absolute URL asks for, to compare redirect targets.
 
     Scheme and host case, a default port, an empty path, userinfo and the
-    fragment don't change it.
+    fragment don't change it. An empty query (`/x?`) counts as none, which
+    matches the URLs urllib passes to redirect_request.
     """
 
     try:
@@ -2408,9 +2409,16 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
             msg: str,
             headers: Any,
         ) -> Any:
-            # urllib parses the raw destination before calling redirect_request.
-            destination = headers.get("Location", headers.get("URI"))
+            # urllib parses the raw destination before calling redirect_request,
+            # taking Location over URI as here.
+            field = "Location" if "Location" in headers else "URI"
+            destination = headers.get(field)
             if destination is not None:
+                # A field value excludes surrounding spaces and tabs, but
+                # http.client keeps trailing ones and urllib would quote them
+                # into the URL, so hand urllib the trimmed value.
+                destination = destination.strip(" \t")
+                headers.replace_header(field, destination)
                 # urljoin can read a blank or hostless destination as this same
                 # URL, and urllib would then ask for it again.
                 if not destination.strip():
@@ -2418,11 +2426,9 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
                         "blank archive redirect destination"
                     )
                 try:
-                    # http.client keeps trailing spaces and tabs, which are not
-                    # part of the field value. Inside the value, urlsplit drops
-                    # tabs and newlines and strips leading control characters,
-                    # so a raw check could pass what it then reads as hostless.
-                    destination = destination.strip(" \t")
+                    # Inside the value, urlsplit drops tabs and newlines and
+                    # strips leading control characters, so a raw check could
+                    # pass what it then reads as hostless.
                     if re.search(r"[\x00-\x1f\x7f]", destination):
                         raise ValueError(f"control character in {destination!r}")
                     parsed = urllib.parse.urlsplit(destination)
