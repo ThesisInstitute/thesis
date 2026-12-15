@@ -259,8 +259,9 @@ pending past its registered release day, the resolver reads BEA's Data Archive
 copy of the Section 5 workbook in the quarter's `Advance_<Month>-<DD>-<YYYY>`
 folder at `https://apps.bea.gov/histdata/`. Transport failures defer
 resolution with `SOURCE_UNREACHABLE`. These include a misconfigured proxy,
-a status other than 200, a `Content-Range`, and a redirect that names no
-destination. For both the index and the workbook, every `Content-Length`
+a status other than 200, a `Content-Range`, a redirect with a missing or
+blank destination, and a redirect back to a URL the same fetch already
+requested. For both the index and the workbook, every `Content-Length`
 must be an ASCII decimal count matching the bytes read. Repeated or
 comma-separated counts must agree. Invalid or conflicting lengths, a length
 alongside `Transfer-Encoding`, and incomplete transfers all defer. A quarter
