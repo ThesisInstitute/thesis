@@ -2369,6 +2369,27 @@ def bea_archive_content_length(headers: http.client.HTTPMessage) -> int | None:
     return length
 
 
+def _bea_archive_request_key(address: str) -> str:
+    """The resource an absolute URL asks for, to compare redirect targets.
+
+    Scheme and host case, a default port, an empty path, userinfo and the
+    fragment don't change it.
+    """
+
+    try:
+        parts = urllib.parse.urlsplit(address)
+        port = parts.port
+    except ValueError:
+        return urllib.parse.urldefrag(address).url
+    scheme = parts.scheme  # urlsplit lowercases it.
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    if port is not None and port != {"http": 80, "https": 443}.get(scheme):
+        host = f"{host}:{port}"
+    return urllib.parse.urlunsplit((scheme, host, parts.path or "/", parts.query, ""))
+
+
 def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
     """(body, lower-cased headers, retrievedAt, finalUrl), pinned to BEA."""
 
@@ -2397,9 +2418,11 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
                         "blank archive redirect destination"
                     )
                 try:
-                    # urlsplit drops tabs and newlines and strips leading
-                    # control characters, so a raw check could pass what it
-                    # then reads as hostless.
+                    # http.client keeps trailing spaces and tabs, which are not
+                    # part of the field value. Inside the value, urlsplit drops
+                    # tabs and newlines and strips leading control characters,
+                    # so a raw check could pass what it then reads as hostless.
+                    destination = destination.strip(" \t")
                     if re.search(r"[\x00-\x1f\x7f]", destination):
                         raise ValueError(f"control character in {destination!r}")
                     parsed = urllib.parse.urlsplit(destination)
@@ -2430,8 +2453,8 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
             # Any destination that resolves to a URL this fetch has already
             # requested would only ask for it again, so stop at once.
             requested = {url, req.full_url, *getattr(req, "redirect_dict", {})}
-            if urllib.parse.urldefrag(newurl).url in {
-                urllib.parse.urldefrag(seen).url for seen in requested
+            if _bea_archive_request_key(newurl) in {
+                _bea_archive_request_key(seen) for seen in requested
             }:
                 raise http.client.HTTPException(
                     "archive redirect leads back to a URL already requested"

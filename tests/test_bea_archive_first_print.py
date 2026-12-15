@@ -1439,6 +1439,15 @@ def _toggle_again(path: str) -> str:
     return path.removesuffix(_AGAIN) if path.endswith(_AGAIN) else path + _AGAIN
 
 
+def _a_b_c_b(path: str) -> str:
+    # The original URL, then B, then C, then back to B.
+    if path.endswith("&b"):
+        return path.removesuffix("&b") + "&c"
+    if path.endswith("&c"):
+        return path.removesuffix("&c") + "&b"
+    return path + "&b"
+
+
 @pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
 @pytest.mark.parametrize(
     ("location", "requests"),
@@ -1446,9 +1455,18 @@ def _toggle_again(path: str) -> str:
         (lambda path: path, 1),
         (lambda path: path + "#again", 1),
         (lambda path: path.rsplit("/", 1)[-1], 1),
+        (lambda path: path + "\t", 1),
         (_toggle_again, 2),
+        (_a_b_c_b, 3),
     ],
-    ids=["same-path", "same-path-with-fragment", "relative-self", "two-step-loop"],
+    ids=[
+        "same-path",
+        "same-path-with-fragment",
+        "relative-self",
+        "same-path-trailing-tab",
+        "two-step-loop",
+        "loop-to-an-earlier-redirect",
+    ],
 )
 def test_redirect_back_to_a_requested_url_defers_at_once(
     monkeypatch: pytest.MonkeyPatch,
@@ -1870,3 +1888,44 @@ def test_the_append_gate_accepts_both_archive_rows(
         assert attached["measure"]["unit"] == projection["unit"] == "usd"
         assert attached["source"]["recorded_value"] == recorded
         assert attached["source"]["recorded_unit"] == "usd_billions"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "https://APPS.bea.gov/histdata/x.xlsx",
+            "https://apps.bea.gov/histdata/x.xlsx",
+        ),
+        ("HTTPS://apps.bea.gov/x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov:443/x", "https://apps.bea.gov/x"),
+        ("http://apps.bea.gov:80/x", "http://apps.bea.gov/x"),
+        ("https://apps.bea.gov", "https://apps.bea.gov/"),
+        ("https://apps.bea.gov/x#part", "https://apps.bea.gov/x"),
+        ("https://user@apps.bea.gov/x", "https://apps.bea.gov/x"),
+        ("https://[::1]:443/x", "https://[::1]/x"),
+    ],
+)
+def test_archive_request_key_ignores_what_picks_no_resource(
+    first: str, second: str
+) -> None:
+    key = resolve_pending._bea_archive_request_key
+    assert key(first) == key(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("https://apps.bea.gov:8443/x", "https://apps.bea.gov/x"),
+        ("http://apps.bea.gov:443/x", "https://apps.bea.gov/x"),
+        ("http://apps.bea.gov/x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/X", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/x?a=1", "https://apps.bea.gov/x?a=2"),
+        ("https://www.bea.gov/x", "https://apps.bea.gov/x"),
+    ],
+)
+def test_archive_request_key_keeps_what_picks_the_resource(
+    first: str, second: str
+) -> None:
+    key = resolve_pending._bea_archive_request_key
+    assert key(first) != key(second)
