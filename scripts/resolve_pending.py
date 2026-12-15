@@ -2421,8 +2421,11 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
     with opener.open(request, timeout=120) as response:
         final_url = response.geturl()
         require_archive_host(final_url)
-        if response.status == 206 or "Content-Range" in response.headers:
-            raise http.client.HTTPException("unexpected partial archive response")
+        # Only a 200 without a range carries the whole, unaltered resource.
+        if response.status != 200 or "Content-Range" in response.headers:
+            raise http.client.HTTPException(
+                f"not a complete archive response (status {response.status})"
+            )
         declared = bea_archive_content_length(response.headers)
         if (
             urllib.parse.urlsplit(url).path.endswith(".xlsx")
@@ -2435,10 +2438,8 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
         body = response.read(BEA_ARCHIVE_MAX_WORKBOOK_BYTES + 1)
         if len(body) > BEA_ARCHIVE_MAX_WORKBOOK_BYTES:
             raise BeaArchiveCustodyError("oversized archive response")
-        # A bounded HTTPResponse.read can return early at EOF without raising.
-        if response.length:
-            raise http.client.IncompleteRead(body, response.length)
-        # http.client leaves length unset for a comma-separated field.
+        # A bounded HTTPResponse.read can return early at EOF without raising,
+        # and http.client ignores a comma-separated length.
         if declared is not None and len(body) != declared:
             if len(body) < declared:
                 raise http.client.IncompleteRead(body, declared - len(body))

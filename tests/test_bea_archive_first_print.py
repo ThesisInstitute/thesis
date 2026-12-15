@@ -106,6 +106,7 @@ def test_archive_fixtures_are_hash_pinned() -> None:
 
 
 def test_archive_urls_are_the_ones_the_fixtures_came_from() -> None:
+    assert resolve_pending.BEA_ARCHIVE_ALLOWED_HOSTS == ("apps.bea.gov",)
     assert resolve_pending.bea_archive_index_url(PERIOD) == INDEX_URL
     for series in (NONRES, RD):
         assert (
@@ -568,9 +569,12 @@ def test_workbook_reader_matches_exact_numeric_and_normalized_text_lines(
             "line 2 row, found 0",
         ),
         (_workbook(_table(B10="Residential")), "is 'Residential'"),
+        (_workbook(_table(B10="Nonresidential structures")), "is 'Nonresidential st"),
         (_workbook(_table(C10="A009RC")), "series code 'A009RC'"),
+        (_workbook(_table(C10="A008RCX")), "series code 'A008RCX'"),
         (_workbook(_table(E10=".....")), "not numeric"),
         (_workbook(_table(E10=-1.0)), "nonnegative finite"),
+        (_workbook(_table(E10=("n", "1e309"))), "nonnegative finite"),
         (_workbook(_table(E10=4623657.25)), "4623657.25 million"),
         (
             _workbook(_table(E10=("n", "4623657.00000000001"))),
@@ -605,6 +609,7 @@ def test_workbook_reader_matches_exact_numeric_and_normalized_text_lines(
         (_workbook(target="../../evil.xml"), "points outside xl/"),
         (_workbook(target="worksheets/missing.xml"), "missing"),
         (_workbook(extra={"../evil.xml": "x"}), "unsafe member path"),
+        (_workbook(extra={"/evil.xml": "x"}), "unsafe member path"),
         (_workbook(extra={"xl\\evil.xml": "x"}), "unsafe member path"),
         (_workbook(extra={"xl/workbook.xml": "<x/>"}), "duplicate ZIP members"),
         (_workbook(encrypted=True), "encrypted ZIP members"),
@@ -1256,11 +1261,11 @@ def test_oversized_archive_response_refuses(
 
 
 @pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
-@pytest.mark.parametrize("status", [206, 200])
-def test_unsolicited_partial_response_defers(
+@pytest.mark.parametrize("status", [206, 203, 200])
+def test_incomplete_or_altered_response_defers(
     monkeypatch: pytest.MonkeyPatch, resource: str, status: int
 ) -> None:
-    # Either signal alone makes an otherwise valid response incomplete.
+    # A 206, a 203 or a range alone disqualifies an otherwise valid response.
     size = len(_LOOPBACK_BODIES[resource])
     content_range = ("Content-Range", f"bytes 0-{size - 1}/{size + 1}")
     result = _loopback_first_print(
