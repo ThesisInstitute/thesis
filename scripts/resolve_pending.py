@@ -2397,6 +2397,11 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
                         "blank archive redirect destination"
                     )
                 try:
+                    # urlsplit drops tabs and newlines and strips leading
+                    # control characters, so a raw check could pass what it
+                    # then reads as hostless.
+                    if re.search(r"[\x00-\x1f\x7f]", destination):
+                        raise ValueError(f"control character in {destination!r}")
                     parsed = urllib.parse.urlsplit(destination)
                     if (
                         parsed.scheme or destination.startswith("//")
@@ -2414,10 +2419,25 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
         http_error_307 = http_error_308 = http_error_302
 
         def redirect_request(
-            self, *args: Any, **kwargs: Any
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+            newurl: str,
         ) -> urllib.request.Request | None:
+            # Any destination that resolves to a URL this fetch has already
+            # requested would only ask for it again, so stop at once.
+            requested = {url, req.full_url, *getattr(req, "redirect_dict", {})}
+            if urllib.parse.urldefrag(newurl).url in {
+                urllib.parse.urldefrag(seen).url for seen in requested
+            }:
+                raise http.client.HTTPException(
+                    "archive redirect leads back to a URL already requested"
+                )
             try:
-                return super().redirect_request(*args, **kwargs)
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
             except ValueError as exc:
                 raise BeaArchiveCustodyError(str(exc)) from exc
 

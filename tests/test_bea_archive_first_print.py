@@ -35,6 +35,7 @@ import threading
 import urllib.error
 import warnings
 import zipfile
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 from xml.sax.saxutils import escape
@@ -1110,16 +1111,22 @@ def _loopback_first_print(
     query: bool = False,
     declare_length: bool = True,
     requested: list[str] | None = None,
+    protocol: str = "HTTP/1.0",
+    location: Callable[[str], str] | None = None,
 ) -> tuple[Any, str, str]:
     """Vary one response and serve a valid, small body for the other."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = protocol
+
         def do_GET(self) -> None:  # noqa: N802 - HTTP handler API
             name = "INDEX" if self.path.startswith("/index?") else "WORKBOOK"
             if requested is not None:
                 requested.append(name)
             raw = _LOOPBACK_BODIES[name]
             fields = headers if name == resource else ()
+            if name == resource and location is not None:
+                fields = (*fields, ("Location", location(self.path)))
             if name == resource and body is not None:
                 raw = body
             self.send_response(status if name == resource else 200)
@@ -1252,9 +1259,13 @@ def _chunked(raw: bytes) -> bytes:
 
 
 @pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
-@pytest.mark.parametrize("chunked", [False, True], ids=["close-delimited", "chunked"])
+@pytest.mark.parametrize(
+    ("chunked", "protocol"),
+    [(False, "HTTP/1.0"), (False, "HTTP/1.1"), (True, "HTTP/1.1")],
+    ids=["close-delimited", "close-delimited-1.1", "chunked"],
+)
 def test_complete_response_without_a_length_resolves(
-    monkeypatch: pytest.MonkeyPatch, resource: str, chunked: bool
+    monkeypatch: pytest.MonkeyPatch, resource: str, chunked: bool, protocol: str
 ) -> None:
     raw = _LOOPBACK_BODIES[resource]
     capture, _, _ = _loopback_first_print(
@@ -1263,6 +1274,7 @@ def test_complete_response_without_a_length_resolves(
         headers=(("Transfer-Encoding", "chunked"),) if chunked else (),
         body=_chunked(raw) if chunked else raw,
         declare_length=False,
+        protocol=protocol,
     )
     assert capture is not None and capture.value == 4623.657
 
@@ -1279,6 +1291,7 @@ def test_truncated_chunked_response_defers(
         headers=(("Transfer-Encoding", "chunked"),),
         body=_chunked(_LOOPBACK_BODIES[resource])[:-missing],
         declare_length=False,
+        protocol="HTTP/1.1",
     )
     _assert_fetch_failed(result, resource, "IncompleteRead:")
 
@@ -1306,6 +1319,7 @@ def test_length_with_transfer_encoding_defers(
         resource,
         headers=(("Content-Length", str(len(raw))), ("Transfer-Encoding", "chunked")),
         body=f"{len(raw):x}\r\n".encode() + raw + b"\r\n0\r\n\r\n",
+        protocol="HTTP/1.1",
     )
     _assert_fetch_failed(result, resource, "HTTPException:")
 
@@ -1393,6 +1407,68 @@ def test_hostless_redirect_destination_refuses_at_once(
         result, "invalid archive redirect destination: no host"
     )
     assert requested.count(resource) == 1
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize(
+    "destination", ["/\t/", "/a\x01b", "/a\x7fb"], ids=["tab", "c0", "delete"]
+)
+def test_redirect_with_a_control_character_refuses_at_once(
+    monkeypatch: pytest.MonkeyPatch, resource: str, destination: str
+) -> None:
+    # urllib reads "/\t/" as "//", the same URL again.
+    requested: list[str] = []
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=302,
+        headers=(("Location", destination),),
+        body=b"",
+        requested=requested,
+    )
+    _assert_http_custody_refusal(
+        result, "invalid archive redirect destination: control character"
+    )
+    assert requested.count(resource) == 1
+
+
+_AGAIN = "&again"
+
+
+def _toggle_again(path: str) -> str:
+    return path.removesuffix(_AGAIN) if path.endswith(_AGAIN) else path + _AGAIN
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize(
+    ("location", "requests"),
+    [
+        (lambda path: path, 1),
+        (lambda path: path + "#again", 1),
+        (lambda path: path.rsplit("/", 1)[-1], 1),
+        (_toggle_again, 2),
+    ],
+    ids=["same-path", "same-path-with-fragment", "relative-self", "two-step-loop"],
+)
+def test_redirect_back_to_a_requested_url_defers_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+    resource: str,
+    location: Callable[[str], str],
+    requests: int,
+) -> None:
+    requested: list[str] = []
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=302,
+        body=b"",
+        requested=requested,
+        location=location,
+    )
+    _assert_fetch_failed(
+        result, resource, "HTTPException: archive redirect leads back to a URL"
+    )
+    assert requested.count(resource) == requests
 
 
 @pytest.mark.parametrize(
