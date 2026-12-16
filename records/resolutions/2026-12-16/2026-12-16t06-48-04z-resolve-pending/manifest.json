@@ -1,0 +1,283 @@
+{
+  "schemaVersion": "thesis_resolution_run_v1",
+  "retrievedAt": "2026-12-16T06:48:04Z",
+  "firstPrintEvidenceRequired": true,
+  "weeklyClaimsSchedule": {
+    "source": "https://oui.doleta.gov/unemploy/claims_arch.asp",
+    "releaseExceptions": {
+      "2026-11-26": "2026-11-25"
+    }
+  },
+  "ledgerRepo": "PolicyEngine/chronicle",
+  "ledgerBranch": "codex/thesis-ledger-facts",
+  "ledgerRepoSha": "1ebcac093d51083e021cd59621c9cce45fc6c826",
+  "facts": [
+    {
+      "dataPointId": "bls.cps.employed_people_by_occupation.transportation_material_moving.2026_11.first_print",
+      "sourceVintage": "2026-12-16",
+      "retrievedAt": "2026-12-16T06:48:04Z",
+      "targetContentHash": "239c2e6beadd5de01b638fd4d98f233416b53c195c18fd4b630d298399980bd5",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032214-2026-12-16-89ee755b1829c98f.json.gz",
+        "sha256": "89ee755b1829c98fbd52ce9245222e468a8d31074aa757d1a5244e81eb389d5b",
+        "bytes": 1250,
+        "gzipSha256": "017c5407ed96ad095434462e79c4966868b0725716de35f8031d74fb9a3891af",
+        "gzipBytes": 439,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bls.cps.employed_people_by_occupation.healthcare_support.2026_11.first_print",
+      "sourceVintage": "2026-12-16",
+      "retrievedAt": "2026-12-16T06:48:05Z",
+      "targetContentHash": "e478a512ee0229a7fc3fa616b12ece177c57c5b24fcdaa060cb6a91298985653",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032463-2026-12-16-826f275ad87cb5ff.json.gz",
+        "sha256": "826f275ad87cb5ff5a957b63bc20e4bacd583314f039ae9280479f7c6c477ecb",
+        "bytes": 1239,
+        "gzipSha256": "f251d85d05dea7c912d75ce6e998e673f14088d10573fe2f717d27a9b637bf2d",
+        "gzipBytes": 437,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bls.cps.employed_people_by_occupation.office_administrative_support.2026_11.first_print",
+      "sourceVintage": "2026-12-16",
+      "retrievedAt": "2026-12-16T06:48:05Z",
+      "targetContentHash": "03ea7af40c5c3b6405c6aafc9e06bf5a776bba4adaff1708334c570a622f1923",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032207-2026-12-16-f04d09f31aa54079.json.gz",
+        "sha256": "f04d09f31aa54079c15b8100a5ba694290623158750b2593ef8577240b689ba8",
+        "bytes": 1250,
+        "gzipSha256": "fa00d571ca4ce9fe8f191a03fedddcee53fa69c74de3a3be3561aba46149dd86",
+        "gzipBytes": 442,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bls.cps.employed_people_by_occupation.production.2026_11.first_print",
+      "sourceVintage": "2026-12-16",
+      "retrievedAt": "2026-12-16T06:48:05Z",
+      "targetContentHash": "27dc574fa31145e815c71df2e66a54f9d3551f032d0f3c370b2358e1a3f7a75a",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032213-2026-12-16-0f46f27ef7bae770.json.gz",
+        "sha256": "0f46f27ef7bae77041fb7772d0803a58c96487139062b6e636e767a666f68e2e",
+        "bytes": 1239,
+        "gzipSha256": "783278445f86bd8c93df31fbde086e23c75deff354627d8db24e452ad660a7d7",
+        "gzipBytes": 441,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bls.cps.employed_people_by_occupation.business_financial_operations.2026_11.first_print",
+      "sourceVintage": "2026-12-16",
+      "retrievedAt": "2026-12-16T06:48:05Z",
+      "targetContentHash": "0d76d97cc6412fa35c60f572b02c4a00c2f76ab4a3acddeeda492e79d2b815f9",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032454-2026-12-16-1a1fab173becfb55.json.gz",
+        "sha256": "1a1fab173becfb559828f8a82e80f17354088f3ebed9eb3568a0ee11cd858ce4",
+        "bytes": 1248,
+        "gzipSha256": "b023165977cab43b6ce466f90a90f28bea56077dcdd112f6bca04ce49e6abc94",
+        "gzipBytes": 440,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bls.cps.employed_people_by_occupation.computer_mathematical.2026_11.first_print",
+      "sourceVintage": "2026-12-16",
+      "retrievedAt": "2026-12-16T06:48:05Z",
+      "targetContentHash": "52e4aa7d06ffc1fcfac9b349051fab7a2493eb7dee2fb4be2f88971178dba154",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032455-2026-12-16-feb1f27fa5ffe8b6.json.gz",
+        "sha256": "feb1f27fa5ffe8b6e091558b463f0378272720e0703bad3ae320b581083b7a19",
+        "bytes": 1239,
+        "gzipSha256": "8c3167278893a54618f42ae1f95b77e7ed5b0ce28d5f918bd31c5c3adc01f309",
+        "gzipBytes": 433,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bls.cpi.u.headline_mom.2026_11.first_print",
+      "sourceVintage": "2026-12-16",
+      "retrievedAt": "2026-12-16T06:48:05Z",
+      "targetContentHash": "1063431fc3edbea30f81d65709f46ae1d1f5fb06c004730cac84e427afd85c0b",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/cusr0000sa0-2026-12-16-4d683965cb652101.json.gz",
+        "sha256": "4d683965cb65210185eeb941c75ca0ded3546ffd514de8a238d99fa3f5e1cf36",
+        "bytes": 1107,
+        "gzipSha256": "62059221c99d008b024c75821d3d3c870dfd120064aa33df276f68bbc006bc56",
+        "gzipBytes": 345,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bls.cpi.u.core_mom.2026_11.first_print",
+      "sourceVintage": "2026-12-16",
+      "retrievedAt": "2026-12-16T06:48:06Z",
+      "targetContentHash": "b6068648fdcbd4b3bb8812e6021b494ec63fe253ee56207d81321d4ee4aa36ce",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/cusr0000sa0l1e-2026-12-16-7647c964a7ca4b59.json.gz",
+        "sha256": "7647c964a7ca4b59f432f1430605ad1fdea1da51215d460f26f5b35ce7e98fd1",
+        "bytes": 1110,
+        "gzipSha256": "a1732d23b6096ffc0ea420c809bf40a227ca57bf4f10c18b55743d70e51bd707",
+        "gzipBytes": 346,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bls.cps.unemployment_rate.2026_11.first_print",
+      "sourceVintage": "2026-12-16",
+      "retrievedAt": "2026-12-16T06:48:06Z",
+      "targetContentHash": "8358e2ebfe6499741830a52a58bab78d11dc9a134eeb3f971595cd66374212b4",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lns14000000-2026-12-16-6e7af4837d2bbdec.json.gz",
+        "sha256": "6e7af4837d2bbdec796e502a9353fea82afdddec71cac5ead3605ec6e5d1c340",
+        "bytes": 1228,
+        "gzipSha256": "231a6096c74991e89a27a4255221a92a3747f6cbd39ccf83d141c3e880009d07",
+        "gzipBytes": 408,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bls.ces.nonfarm_payrolls.change.2026_11.first_print",
+      "sourceVintage": "2026-12-16",
+      "retrievedAt": "2026-12-16T06:48:06Z",
+      "targetContentHash": "93d4fe16db30befd6cde1b23e3f396ab250a322bdd44b281003f42efb2977eea",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/ces0000000001-2026-12-16-9373852056834834.json.gz",
+        "sha256": "9373852056834834a3e0f367f871be9fbf90796fe59a3d906cf9dc3c937b1192",
+        "bytes": 1160,
+        "gzipSha256": "954e2857f40d36186248d462f59e1323a1c26b8ac026b65d233b0a23e533a626",
+        "gzipBytes": 354,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bea.private_nonresidential_fixed_investment.2026_q3.first_print",
+      "sourceVintage": "2026-10-29",
+      "retrievedAt": "2026-12-16T06:48:06Z",
+      "targetContentHash": "78ab7e77198fa656ee058e98fa6d3e8743b3f9f24714b851883bee7fff4d2114",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/t50305-l2-2026-10-29-dae6d5d5c3a3c954.json.gz",
+        "sha256": "dae6d5d5c3a3c9543d2e9b870e7d933b7676f34737e113aad81b0a0cc6d5dcaa",
+        "bytes": 2432874,
+        "gzipSha256": "3807f14c9c7a08e26fb2d178a4a236af639f1c399582971414695d0b98060689",
+        "gzipBytes": 1813250,
+        "contentEncoding": "gzip"
+      }
+    },
+    {
+      "dataPointId": "bea.research_and_development_fixed_investment.2026_q3.first_print",
+      "sourceVintage": "2026-10-29",
+      "retrievedAt": "2026-12-16T06:48:06Z",
+      "targetContentHash": "a80665069544aa19303c03ea1fb560eba0b15bc2443c19c8b09bfe4d9f0f3ac1",
+      "responseArchive": {
+        "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/t50305-l18-2026-10-29-070b586036613552.json.gz",
+        "sha256": "070b5860366135529422236ad2c576e9f8928afef2310d303488b65db3b9aef3",
+        "bytes": 2432871,
+        "gzipSha256": "371cf379752aa0288ee1e011da6f50f3a659fd68ea0c61b75ddc2ffa90956469",
+        "gzipBytes": 1813251,
+        "contentEncoding": "gzip"
+      }
+    }
+  ],
+  "custodyInventoryVersion": 2,
+  "runMode": "resolver",
+  "ok": true,
+  "manifestHashSemantics": "canonical-json-v1; exclude artifacts where artifactType=manifest and exclude custodyRootSha256",
+  "artifacts": [
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032214-2026-12-16-89ee755b1829c98f.json.gz",
+      "sha256": "017c5407ed96ad095434462e79c4966868b0725716de35f8031d74fb9a3891af",
+      "bytes": 439,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032463-2026-12-16-826f275ad87cb5ff.json.gz",
+      "sha256": "f251d85d05dea7c912d75ce6e998e673f14088d10573fe2f717d27a9b637bf2d",
+      "bytes": 437,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032207-2026-12-16-f04d09f31aa54079.json.gz",
+      "sha256": "fa00d571ca4ce9fe8f191a03fedddcee53fa69c74de3a3be3561aba46149dd86",
+      "bytes": 442,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032213-2026-12-16-0f46f27ef7bae770.json.gz",
+      "sha256": "783278445f86bd8c93df31fbde086e23c75deff354627d8db24e452ad660a7d7",
+      "bytes": 441,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032454-2026-12-16-1a1fab173becfb55.json.gz",
+      "sha256": "b023165977cab43b6ce466f90a90f28bea56077dcdd112f6bca04ce49e6abc94",
+      "bytes": 440,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lnu02032455-2026-12-16-feb1f27fa5ffe8b6.json.gz",
+      "sha256": "8c3167278893a54618f42ae1f95b77e7ed5b0ce28d5f918bd31c5c3adc01f309",
+      "bytes": 433,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/cusr0000sa0-2026-12-16-4d683965cb652101.json.gz",
+      "sha256": "62059221c99d008b024c75821d3d3c870dfd120064aa33df276f68bbc006bc56",
+      "bytes": 345,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/cusr0000sa0l1e-2026-12-16-7647c964a7ca4b59.json.gz",
+      "sha256": "a1732d23b6096ffc0ea420c809bf40a227ca57bf4f10c18b55743d70e51bd707",
+      "bytes": 346,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/lns14000000-2026-12-16-6e7af4837d2bbdec.json.gz",
+      "sha256": "231a6096c74991e89a27a4255221a92a3747f6cbd39ccf83d141c3e880009d07",
+      "bytes": 408,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/ces0000000001-2026-12-16-9373852056834834.json.gz",
+      "sha256": "954e2857f40d36186248d462f59e1323a1c26b8ac026b65d233b0a23e533a626",
+      "bytes": 354,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/t50305-l2-2026-10-29-dae6d5d5c3a3c954.json.gz",
+      "sha256": "3807f14c9c7a08e26fb2d178a4a236af639f1c399582971414695d0b98060689",
+      "bytes": 1813250,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/responses/t50305-l18-2026-10-29-070b586036613552.json.gz",
+      "sha256": "371cf379752aa0288ee1e011da6f50f3a659fd68ea0c61b75ddc2ffa90956469",
+      "bytes": 1813251,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "manifest",
+      "path": "records/resolutions/2026-12-16/2026-12-16t06-48-04z-resolve-pending/manifest.json",
+      "sha256": "7ff5bc72eb993690c4f1618d85508495a7194509ce7d40b86a60f0bb1949a7f3",
+      "bytes": 11390,
+      "createdAt": "2026-12-16T06:48:04Z",
+      "hashMode": "canonical-json-v1; exclude artifacts where artifactType=manifest and exclude custodyRootSha256"
+    }
+  ],
+  "custodyRootSha256": "04cdfe5017f719110b1bdb1b696d2346f832a424d4b5afc8b8f298ba3dde8acd"
+}

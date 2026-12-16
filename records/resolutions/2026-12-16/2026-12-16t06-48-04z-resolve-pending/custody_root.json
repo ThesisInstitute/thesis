@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "thesis_custody_root_v1",
+  "custodyInventoryVersion": 2,
+  "runMode": "resolver",
+  "hashAlgorithm": "sha256",
+  "canonicalJson": "UTF-16 code-unit key order; ECMAScript JSON number/string encoding",
+  "artifacts": [
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/lnu02032214-2026-12-16-89ee755b1829c98f.json.gz",
+      "sha256": "017c5407ed96ad095434462e79c4966868b0725716de35f8031d74fb9a3891af",
+      "bytes": 439,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/lnu02032463-2026-12-16-826f275ad87cb5ff.json.gz",
+      "sha256": "f251d85d05dea7c912d75ce6e998e673f14088d10573fe2f717d27a9b637bf2d",
+      "bytes": 437,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/lnu02032207-2026-12-16-f04d09f31aa54079.json.gz",
+      "sha256": "fa00d571ca4ce9fe8f191a03fedddcee53fa69c74de3a3be3561aba46149dd86",
+      "bytes": 442,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/lnu02032213-2026-12-16-0f46f27ef7bae770.json.gz",
+      "sha256": "783278445f86bd8c93df31fbde086e23c75deff354627d8db24e452ad660a7d7",
+      "bytes": 441,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/lnu02032454-2026-12-16-1a1fab173becfb55.json.gz",
+      "sha256": "b023165977cab43b6ce466f90a90f28bea56077dcdd112f6bca04ce49e6abc94",
+      "bytes": 440,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/lnu02032455-2026-12-16-feb1f27fa5ffe8b6.json.gz",
+      "sha256": "8c3167278893a54618f42ae1f95b77e7ed5b0ce28d5f918bd31c5c3adc01f309",
+      "bytes": 433,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/cusr0000sa0-2026-12-16-4d683965cb652101.json.gz",
+      "sha256": "62059221c99d008b024c75821d3d3c870dfd120064aa33df276f68bbc006bc56",
+      "bytes": 345,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/cusr0000sa0l1e-2026-12-16-7647c964a7ca4b59.json.gz",
+      "sha256": "a1732d23b6096ffc0ea420c809bf40a227ca57bf4f10c18b55743d70e51bd707",
+      "bytes": 346,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/lns14000000-2026-12-16-6e7af4837d2bbdec.json.gz",
+      "sha256": "231a6096c74991e89a27a4255221a92a3747f6cbd39ccf83d141c3e880009d07",
+      "bytes": 408,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/ces0000000001-2026-12-16-9373852056834834.json.gz",
+      "sha256": "954e2857f40d36186248d462f59e1323a1c26b8ac026b65d233b0a23e533a626",
+      "bytes": 354,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/t50305-l2-2026-10-29-dae6d5d5c3a3c954.json.gz",
+      "sha256": "3807f14c9c7a08e26fb2d178a4a236af639f1c399582971414695d0b98060689",
+      "bytes": 1813250,
+      "createdAt": "2026-12-16T06:48:04Z"
+    },
+    {
+      "artifactType": "resolver_response",
+      "path": "responses/t50305-l18-2026-10-29-070b586036613552.json.gz",
+      "sha256": "371cf379752aa0288ee1e011da6f50f3a659fd68ea0c61b75ddc2ffa90956469",
+      "bytes": 1813251,
+      "createdAt": "2026-12-16T06:48:04Z"
+    }
+  ],
+  "manifestWithoutCustodyRoot": {
+    "path": "manifest.json",
+    "excludedField": "custodyRootSha256",
+    "canonicalJsonSha256": "deaf3b9c07ecee43d8421db951038cadffd0a78ac3bb3c1922b6640334943e37"
+  }
+}
