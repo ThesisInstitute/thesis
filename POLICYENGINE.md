@@ -76,6 +76,17 @@ pe.certification_note(build, running_version)
 `compute_block` carries this `certification` block on every run. A run whose
 `certification.certified` is false is **inadmissible** for a published number.
 
+The bill page applies this rule. `ComputeCard` shows a compute row's figures only
+when `isPublishableCompute` (`site/src/lib/compute-publishability.ts`) passes. It
+requires a finished run (`status` `"ok"`) of `policyengine-us` on the `local` or
+`modal` engine; a `certification` block that is certified with no warning, whose
+certified and running model versions equal the row's `pe_us_version` and whose
+`build` is the row's `dataset`; core versions, where recorded, that agree with
+each other and with the pin when one is set (a set pin needs the block's running
+core); and no `publication_hold`. It reads the row's own record and does not
+re-verify it against the build manifest. Any other row shows a fixed "figures
+withheld" notice and no text or number from the row.
+
 ## 0.3 Where the national microsim runs — Modal, not a laptop
 
 A national `calculate` OOMs a 16 GB box. Run it on **Modal** (PolicyEngine's own

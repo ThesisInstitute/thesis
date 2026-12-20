@@ -505,6 +505,15 @@ export const WITNESSED_CUSTODY_ROOTS: WitnessedCustodyRootMap =
       "tsaGenTime": "2026-08-11T21:08:59Z",
       "witnessDigest": "records/2026-08-11/digest-31536254299-1.json"
     },
+    "142fd0f99bf0dcfdf4ed94c96202e7b2f328c793fa0b56bb0a42215dc9b65a37": {
+      "coverage": "direct",
+      "custodyInventoryVersion": 2,
+      "earliestWitnessedAt": "2026-12-13T05:13:47Z",
+      "headlineEligible": false,
+      "inventoryStatus": "complete",
+      "tsaGenTime": "2026-12-13T05:13:47Z",
+      "witnessDigest": "records/2026-12-13/digest-49070282545-1.json"
+    },
     "1432ec8157ec7f3b3de8b692eef039f07f8ee3bd588c832e290882a34727a2b9": {
       "coverage": "direct",
       "custodyInventoryVersion": 2,
@@ -783,6 +792,15 @@ export const WITNESSED_CUSTODY_ROOTS: WitnessedCustodyRootMap =
       "inventoryStatus": "complete",
       "tsaGenTime": "2026-07-31T18:59:12Z",
       "witnessDigest": "records/2026-07-31/digest-30656993498-1.json"
+    },
+    "1f749b81d3bc69f6cf9145fff22b7137ed4f51511a80331a158ed7755b26c953": {
+      "coverage": "direct",
+      "custodyInventoryVersion": 2,
+      "earliestWitnessedAt": "2026-12-10T04:06:14Z",
+      "headlineEligible": false,
+      "inventoryStatus": "complete",
+      "tsaGenTime": "2026-12-10T04:06:14Z",
+      "witnessDigest": "records/2026-12-10/digest-48468985174-1.json"
     },
     "205ac1608d4c0c7ddee65ea1e0a73b9750cf414341e32ebf9d52359c785bf09f": {
       "coverage": "direct",
@@ -2260,6 +2278,15 @@ export const WITNESSED_CUSTODY_ROOTS: WitnessedCustodyRootMap =
       "tsaGenTime": "2026-11-19T21:24:50Z",
       "witnessDigest": "records/2026-11-19/digest-44618048117-1.json"
     },
+    "57113508db7120be8d4592b2f1cc8d8a470eee6accf74353aceb95e0734d5495": {
+      "coverage": "direct",
+      "custodyInventoryVersion": 2,
+      "earliestWitnessedAt": "2026-12-12T06:32:33Z",
+      "headlineEligible": false,
+      "inventoryStatus": "complete",
+      "tsaGenTime": "2026-12-12T06:32:33Z",
+      "witnessDigest": "records/2026-12-12/digest-48941780787-1.json"
+    },
     "57be64b16724e8e712eeb744925860a8694595f38cb1cdf1a2a0ce908ca00a4b": {
       "coverage": "direct",
       "custodyInventoryVersion": 2,
@@ -2376,6 +2403,15 @@ export const WITNESSED_CUSTODY_ROOTS: WitnessedCustodyRootMap =
       "inventoryStatus": "complete",
       "tsaGenTime": "2026-07-10T15:29:57Z",
       "witnessDigest": "records/2026-07-10/digest-29103805372-1.json"
+    },
+    "5b1ba27080b9a3cc9597782a530cc9c4b78899d92a2f475b26969017bd03f14b": {
+      "coverage": "direct",
+      "custodyInventoryVersion": 2,
+      "earliestWitnessedAt": "2026-12-11T06:35:48Z",
+      "headlineEligible": false,
+      "inventoryStatus": "complete",
+      "tsaGenTime": "2026-12-11T06:35:48Z",
+      "witnessDigest": "records/2026-12-11/digest-48729015248-1.json"
     },
     "5b894fa8f5fcba5d746e6cb473d6fc10f46c2cd9d57d33f1c5515eec66895892": {
       "coverage": "direct",
@@ -2737,6 +2773,15 @@ export const WITNESSED_CUSTODY_ROOTS: WitnessedCustodyRootMap =
       "tsaGenTime": "2026-07-10T06:06:00Z",
       "witnessDigest": "records/2026-07-10/digest-29072912548-1.json"
     },
+    "6b83b9685c217e83aa009a184eb33ccbaa3964be2899b0685ed8c7734b0e082a": {
+      "coverage": "direct",
+      "custodyInventoryVersion": 2,
+      "earliestWitnessedAt": "2026-12-14T04:24:41Z",
+      "headlineEligible": false,
+      "inventoryStatus": "complete",
+      "tsaGenTime": "2026-12-14T04:24:41Z",
+      "witnessDigest": "records/2026-12-14/digest-49211624471-1.json"
+    },
     "6b8afe77b5e1f8c76b08a0e6e9613c0a63ff77d0d314caec53c7598422796fd5": {
       "coverage": "direct",
       "custodyInventoryVersion": 2,
@@ -2916,6 +2961,15 @@ export const WITNESSED_CUSTODY_ROOTS: WitnessedCustodyRootMap =
       "inventoryStatus": "complete",
       "tsaGenTime": "2026-10-30T19:30:39Z",
       "witnessDigest": "records/2026-10-30/digest-41114171716-1.json"
+    },
+    "7821223119f4cdf4a2aa8bf1c7a98e1dc179343db2e38da3e3c83b042b597983": {
+      "coverage": "direct",
+      "custodyInventoryVersion": 2,
+      "earliestWitnessedAt": "2026-12-09T00:05:25Z",
+      "headlineEligible": false,
+      "inventoryStatus": "complete",
+      "tsaGenTime": "2026-12-09T00:05:25Z",
+      "witnessDigest": "records/2026-12-09/digest-48192066252-1.json"
     },
     "782baf1b9ec04ced8d00fac1794c5eb48220eb390b71c17aaea2bc10d2080614": {
       "coverage": "direct",
