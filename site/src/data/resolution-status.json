@@ -1,6 +1,6 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-20",
+  "asOf": "2026-12-21",
   "run": {
     "logAvailable": true,
     "completed": true,
@@ -804,6 +804,6 @@
       "reason": "The resolver refused this target at its first-print check."
     }
   },
-  "generatedAtUtc": "2026-12-20T17:59:39Z",
-  "workflowRun": "50659749406"
+  "generatedAtUtc": "2026-12-21T21:53:22Z",
+  "workflowRun": "50907517254"
 }
