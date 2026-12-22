@@ -57,81 +57,74 @@ not declare:
 | `N` | number of prints (at least 3; `stanli-ar1-diff-t` needs 4) |
 | `y` | the raw history |
 | `y_loc` | the last print |
-| `y_scale` | a robust scale of the one-step changes. Use `1.4826 × MAD` (their median absolute deviation) when that product exceeds `1.4826 × threshold` in floating-point arithmetic. Otherwise, use `√(π/2) × mean absolute deviation` when the unscaled mean absolute deviation exceeds the threshold. If neither check passes, use the absolute first change, then a positive grid, then 1. The threshold is `max(1e-6 * y_grid, 1e-12 * max_abs_print)` in floating-point arithmetic. It is meant to keep float error in equal decimal changes from making either deviation count when its exact value is 0. When the threshold rounds to 0 or to the smallest positive float, which happens when no print exceeds about 7.4e-312 in absolute value and the grid, given or inferred, is below about 7.4e-318, float error can make even such a deviation count. At larger scales too, float error can push a deviation just under the threshold over it: `[100000.123456, 100000.1234562, 100000.1234562]` has an exact MAD of 1e-7, under its threshold of about 1.000001e-7, but a float MAD above it. The absolute first change has no threshold, so a computed history such as `[0.3, 0.1 + 0.2, 0.1 + 0.2]` takes its float error, about 5.6e-17, as `y_scale`. The builder refuses a history when one of its changes overflows a float or when float overflow makes `y_scale` infinite, for the history or, with walk-forward scoring, for any prefix it scores |
-| `y_std` | `(y - y_loc) / y_scale`. Before each fit, walk-forward fits included, the builder refuses the fit's history when its `y_std` overflows a float, as when a print's distance from the last one does |
-| `y_grid` | the rounding step of the prints (see [Reporting grid](#reporting-grid)) |
+| `y_scale` | a robust scale of the one-step changes (see [Scale](#scale)) |
+| `y_std` | `(y - y_loc) / y_scale` |
+| `y_grid` | the increment the prints are reported on (see [Reporting grid](#reporting-grid)) |
 
 Expose a finite scalar output named `y_next`, in raw units, and define it in
 generated quantities as one draw from the next print's posterior predictive
 distribution. The builder checks the output's name, shape and finite draws. It
 refuses a `y_next` declared in parameters, because the R-hat check skips
-`y_next`. Write a custom program in one file: the builder and replay refuse any
+`y_next`. Write a custom program in one file: the builder refuses any
 `#include`, even in a comment, so the candidate JSON carries the whole program.
 The builder raises a `ValueError` naming the problem when a program fails to
 parse, declares data the contract does not supply, contains `#include`, omits
 `y_next`, declares it in parameters, makes it non-scalar, or draws a non-finite
 value.
 
-The built-ins fit `y_std` under fixed priors. Multiplying the history and grid
-by a power of two multiplies a history- or grid-derived `y_scale` by the same
-factor when both calculations stay in the normal floating-point range, including
-intermediate arithmetic. When `y_scale` falls back to 1, as for a flat history
-with a grid of 0, it doesn't scale. For the histories sampled in the tests,
-rescaling the history and an explicit grid by a power of two with the same seed
-rescaled every unrounded predictive quantile exactly. The seed comes from the
-candidate id, which hashes the target, the model, the last period and the
-history's length but not its values, so a rescaling keeps it. With the grid held fixed, an exact translation preserves `y_scale` when
-`1e-12 * max_abs_print <= 1e-6 * grid` holds in floating-point arithmetic before
-and after the shift. Otherwise the threshold grows with the largest absolute
-print, so a shift can change which rule sets `y_scale`, and with it the
-forecast's width, even when every print and change stays exact. The threshold
-applies to the median and mean absolute deviations, not to each change: with a
-grid of 0.1, `[0, 0, 1]` has a `y_scale` of 0.7413, and shifted by 1e12 its
-deviations fall under the threshold and `y_scale` falls to the grid. `[0, 0, 1, 2, 4]` falls to the grid
-when shifted by 2^39, although each of its nonzero deviations, 1, stays above
-that threshold of 0.55. Most decimal prints are not exact: a shift changes their
-float error, which can carry a deviation near the threshold across it, and the
-sampler can amplify even a tiny change into quantile differences of Monte Carlo
-size. `tests/test_stan_candidates.py` checks both examples on both sides
-of the threshold. For the histories sampled in the tests,
-shifts of up to 1,000 on a 1/8 grid translate the predictive quantiles to
-within `1e-9 * (1 + |quantile| + |shift|)`. Separate tests preserve `y_scale`
-to a relative 1e-9 for histories of tenths at a grid of 0.1, under sampled
-shifts of up to 100,000 and fixed shifts of 100, 1,000 and 1,000,000.
+### Reporting grid
 
-## Reporting grid
+Agencies round official prints, so a series often repeats one. Repeated prints
+can make a Student-t likelihood favor scales near zero and produce a nearly
+degenerate forecast. The built-in programs treat each print as the latent value
+plus a rounding error, uniform on half a grid step either way (variance
+`y_grid^2 / 12`). They approximate that noise by adding its contribution, from
+each print a residual involves, to the squared Student-t scale.
+`tests/test_stan_candidates.py` fits each built-in to a 0.1-grid series that
+repeats its print in 40 of 47 changes. With the grid, every fit keeps its 5th to
+95th percentiles at least 0.1 apart and passes its diagnostics. With a grid of
+1e-9, which all but removes the rounding term, every fit squeezes them into less
+than 0.01 and ends its diagnostics with a warning.
 
-Agencies round official prints, and rounded series repeat a print often.
-Repeated prints can make a Student-t likelihood favor scales near zero and
-produce a nearly degenerate forecast.
+The runner infers the grid as `10^-d`, where d counts the most decimal places
+any print shows. It first rounds the prints to 12 significant digits at the
+scale of the largest, which drops float noise such as the last digits of
+`0.1 + 0.2`. Whole-number prints get a grid of 1. Python callers can pass `grid=`
+to `build_stanli_candidate` instead.
 
-The built-in programs treat each print as the latent value plus a rounding
-error, uniform on half a grid step either way (variance `y_grid^2 / 12`). They
-approximate that noise by adding its contribution, from each print a residual
-involves, to the squared Student-t scale. A positive reporting grid keeps that
-scale bounded away from zero. `tests/test_stan_candidates.py` fits each built-in to a 0.1-grid series
-that repeats its print in 40 of 47 changes. With the grid, every fit keeps its
-5th to 95th percentiles at least 0.1 apart and passes its diagnostics. With a
-grid of 0, every fit squeezes them into less than 0.01 and ends its diagnostics
-with a warning.
+The builder refuses a history with a print more than 1e15 grid steps from zero,
+because a float holds only about 15 significant digits. Use a larger unit or a
+coarser grid for such a series.
 
-To infer the grid, the runner rounds each print at the scale of the largest
-absolute print, keeping 12 significant digits at that scale. It then sets the
-grid to `10^-d`, where d counts the most decimal places among the rounded
-prints, trailing zeros dropped. In floating point `10^-d` is 0 once d reaches
-324, so prints such as `[0, 5e-324, 1e-323]` get a grid of 0. The fit uses the
-original values. Whole-number
-prints get a grid of 1, and float noise such as `0.1 + 0.2` leaves the grid
-alone. Python callers can pass `grid=` to `build_stanli_candidate` instead, and
-a grid of 0 turns the rounding term off.
+### Scale
+
+`y_scale` is 1.4826 times the median absolute deviation (MAD) of the one-step
+changes. Two cases need a backup, since rounded series often repeat a change:
+
+- When the MAD is 0, `y_scale` is `√(π/2)` times the changes' mean absolute
+  deviation.
+- When every change is equal, `y_scale` is the size of that change, or one grid
+  step for a flat history.
+
+The runner compares changes as whole numbers of grid steps, so float error can't
+make equal changes look different, and moving every print by the same number of
+steps doesn't change which rule applies.
+
+In the backtest below, the MAD sets the scale for 51,684 of the 52,350 distinct
+training histories, and the mean absolute deviation sets it for the other 666.
+
+The built-ins fit `y_std` under fixed priors, so a forecast moves and rescales
+with its history. The tests check this on a 1/8 grid: rescaling the history and
+the grid by a power of two rescales every unrounded predictive quantile exactly,
+and shifts of up to 1,000 move the quantiles to within
+`1e-9 * (1 + |quantile| + |shift|)`.
 
 ## Output
 
 A stanli candidate follows `thesis_model_candidate_v1` with `library`
 `stanli`, `intervalMethod` `posterior_predictive`, and point, p10 and p90 at
 the predictive median, 10th and 90th percentiles (rounded to
-`--round-increment` when given, then widened to bracket the point strictly,
-by the next float where a step of the increment can't move an endpoint).
+`--round-increment` when given, then widened to bracket the point strictly).
 It adds a `posteriorPredictive` block:
 
 - `quantiles`: 19 predictive quantiles at probabilities 0.05 to 0.95, unrounded;
@@ -144,74 +137,46 @@ It adds a `posteriorPredictive` block:
   non-finite R-hats; and
 - `program`: the model name, the Stan source and its SHA-256.
 
-The seed derives from the candidate id, so the same target, cutoff, model and
-history give the same draws. The builder ends the diagnostics with a `WARNING`
-line when the sampler reports a divergence, an R-hat above 1.01 or a non-finite
-R-hat, and with another when neighboring predictive quantiles tie, since tied
-quantiles can't form a ladder. Treat a candidate with either warning as
-unreliable.
+The builder ends the diagnostics with a `WARNING` line when the sampler reports
+a divergence, an R-hat above 1.01 or a non-finite R-hat, and with another when
+neighboring predictive quantiles tie, since tied quantiles can't form a ladder.
+Treat a candidate with either warning as unreliable.
 
-A candidate's JSON carries its program, history, grid, rounding increment and
-seed, so a trace that records the JSON can replay the fit:
+When walk-forward scoring is on and the history is long enough, the builder also
+scores up to 24 trailing one-step cutoffs, each with the full history's
+reporting grid. Otherwise `backtestScore` is null.
+
+### Replay
+
+The sampler seed derives from the candidate id, so the same target, history and
+program give the same draws. A trace that records a candidate's JSON can
+therefore replay its fit:
 
 ```bash
 uv run --extra stan python scripts/run_time_series_models.py --replay-stanli candidates.json
 ```
 
-The command refuses a stanli candidate that no build of this version could have
-produced: a source that doesn't match its hash or model name, a built-in whose
-source isn't this version's program, a source with `#include`, sampler settings
-other than this version's, quantiles at levels other than the 19, or a candidate
-id, seed, standardization or inferred grid that doesn't follow from the record.
-It also refuses a file that `json.loads` can't parse or that repeats a key in an
-object. In the file, it refuses a record with a missing field, one it can't read
-and one whose fit fails. It also refuses a record whose `modelName` isn't a
-string, and one that names a stanli model or carries a posterior predictive
-block but whose library isn't exactly `stanli`. It rebuilds every other
-candidate from its history, grid, rounding increment and program, the
-walk-forward score included when the record has one, and compares the rebuild
-with the record field by field as JSON. So a value the builder would type, name
-or nest differently counts as a mismatch, and so does a missing or extra field.
-It names the fields that differ and exits 1 on any refusal or mismatch.
+Replay takes the target, history, rounding increment, any supplied grid and any
+custom program from the record. It rebuilds the candidate from them, the
+walk-forward score included when the record has one, and compares the two field
+by field as JSON. The builder derives everything else, such as the seed, the
+standardization, the sampler settings and a built-in's source, so an edit to one
+of those counts as a mismatch. So does a missing field, an extra field or a value
+of another JSON type. The command names the fields that differ and exits 1 on
+any mismatch, and on any record or file it can't read or refit.
 
-Builds before commit 22b08c84 left an interval endpoint on the point when a step
-of the rounding increment couldn't move it off, as at `1e14` with an increment
-of 0.0001. This version moves such an endpoint to the next float out and
-refuses an endpoint that isn't finite, in the candidate's own fit and in each
-walk-forward fit, so a default replay flags or refuses those records. When an
-endpoint of the record sits on the point, the mismatch line names
-`--legacy-endpoints`, and a refusal of a non-finite endpoint always names it. A
-record built before that commit can need the option even
-when its own endpoints sit off the point, since its walk-forward fits followed
-the earlier rule too. The option rebuilds the candidate's own fit and each
-walk-forward fit with the earlier rule and changes nothing else, so every field
-must still match the record. The fixtures
-`tests/fixtures/stanli_b30fab99_narrow_candidate.json`,
-`tests/fixtures/stanli_b30fab99_scored_candidate.json` and
-`tests/fixtures/stanli_b30fab99_offpoint_candidate.json`, built at commit
-b30fab99, replay only with it.
-
-`tests/test_stan_candidates.py` replays every built-in and a custom program
-through a JSON round trip, checks that the rebuild equals the record, and checks
-that replay refuses or flags an edit to each field. Those tests replay on the
-machine that fitted, and no test compares platforms. Replay flags a record from
-another stanli version, and the JSON records no platform.
-
-When walk-forward scoring is on and the history is long enough, the builder
-also scores up to 24 trailing one-step cutoffs. Each fit uses the full training
-history's reporting grid. Otherwise `backtestScore` is null.
+Replay compares exactly, so run it with the runner and stanli versions that
+built the record. The tests replay on the machine that fitted. No test compares
+platforms, and the JSON records no platform.
 
 ## Publishing a stanli forecast
 
 In fast mode, an agent publishes a point and an 80% interval. It takes the
 candidate's point, p10 and p90, and Thesis seeds an `interval_anchor_v1` CDF
-from them, and the site rounds each of its values to 12 significant digits.
-Rounding to 12 significant digits can merge adjacent CDF values. At
-a point of `1e14`, an interval of `1e14 ± 1,000` gives 29 distinct values among
-201 points and fails validation. Quantiles that tie add a warning, but a narrow
-interval with distinct quantiles
-doesn't: [issue 477](https://github.com/ThesisInstitute/thesis/issues/477)
-tracks refusing such a CDF before it reaches the site.
+from them. The site rounds each CDF value to 12 significant digits, which can
+merge the values of an interval that is very narrow for its level.
+[Issue 477](https://github.com/ThesisInstitute/thesis/issues/477) tracks refusing
+such a CDF before it reaches the site.
 
 In ladder mode, an agent publishes a threshold ladder, and the 19 posterior
 quantiles form one: the quantile values set the thresholds, probabilities 0.05
@@ -228,15 +193,8 @@ adapter resolves (46 after merging unit variants of the same FRED series) in
 real time:
 
 - It downloads ALFRED vintages on the 1st and 16th of each month from 2024-06-01
-  through 2026-11-01. It caches a download only after parsing it, and parses a
-  cached file the same way when it reads it. The parser refuses a header column
-  that isn't one vintage of the series on a real date, a repeated vintage, a
-  quote left open, a row whose cell count differs from the header's, an
-  observation date that isn't a real YYYY-MM-DD date or repeats, a value that
-  isn't a finite ASCII decimal such as `-2.5` or `1e3`, a body without a final
-  line break, and a body with no rows. An empty cell or `.` marks a missing
-  value. A body cut exactly at a line break passes these checks; `urlopen`
-  raises `IncompleteRead` when a download stops short of its stated length.
+  through 2026-11-01. It checks each download as it parses it, caches it only
+  after that, and checks a cached file the same way.
 - For each period it trains on the last sampled vintage without the period,
   reads the period's cadence from that vintage, and transforms that vintage's
   prints as the resolver does. It scores against the earliest sampled vintage
@@ -258,21 +216,8 @@ real time:
   window's one-step changes, the statistic the site's `ledgerStepDispersion`
   computes on the ledger's history. As the site does, it leaves normalized CRPS
   out when that scale is at or below 1e-12 times the window's largest absolute
-  print. The script computes the statistic with `statistics.stdev`, which on
-  Python 3.11 and later rounds the exact SD of the float changes once, while
-  the site uses float arithmetic, so the two can differ by the site's rounding
-  error. That error can grow when the changes' mean is large next to their
-  spread (for `[-1000000, 0, 1000000.000008]` the two differ in the 10th
-  significant digit) and when some of the site's squares underflow. The site
-  gives no scale when its squares or their sum overflow or all underflow to 0,
-  as for `[0, 2e154, 0, 2e154]` and `[0, 1e-170, 0, 1e-170]`, where, on Python
-  3.11 and later, `step_sd` gives one. When a window of 3 or more prints has a
-  change or statistic that overflows a float, `step_sd` raises, while the site
-  gives no scale. On Python 3.10, `statistics.stdev` rounds the variance to a
-  float first, so there `step_sd` also raises once the variance overflows,
-  gives no scale once it underflows to 0, and can give a scale for a window
-  whose exact statistic is at or below the floor, as for
-  `[2e-150, 2.0000000000012e-150, 2e-150]`.
+  print. The site and the script round differently, so the two can differ in
+  their last digits.
 - Each target's sampler seeds derive from its series and period.
 - The script bootstraps the 95% intervals by resampling whole series.
 
