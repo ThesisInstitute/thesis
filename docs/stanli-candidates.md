@@ -84,7 +84,8 @@ each print a residual involves, to the squared Student-t scale.
 repeats its print in 40 of 47 changes. With the grid, every fit keeps its 5th to
 95th percentiles at least 0.1 apart and passes its diagnostics. With a grid of
 1e-9, which all but removes the rounding term, every fit squeezes them into less
-than 0.01 and ends its diagnostics with a warning.
+than 0.01. The sampler can converge on such a forecast without a warning, so
+don't pass a grid finer than the prints.
 
 The runner infers the grid as `10^-d`, where d counts the most decimal places
 any print shows. It first rounds the prints to 12 significant digits at the
