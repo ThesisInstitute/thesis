@@ -94,8 +94,8 @@ scale of the largest, which drops float noise such as the last digits of
 to `build_stanli_candidate` instead.
 
 The builder refuses a history with a print more than 1e15 grid steps from zero,
-because a float holds only about 15 significant digits. Use a larger unit or a
-coarser grid for such a series.
+because a float holds only about 15 significant digits. Pass a coarser grid for
+such a series. Changing the unit doesn't help, since it changes the grid too.
 
 ### Scale
 
@@ -107,18 +107,20 @@ changes. Two cases need a backup, since rounded series often repeat a change:
 - When every change is equal, `y_scale` is the size of that change, or one grid
   step for a flat history.
 
-The runner compares changes as whole numbers of grid steps, so float error can't
-make equal changes look different, and moving every print by the same number of
-steps doesn't change which rule applies.
+Prints are whole multiples of the grid, so the runner compares changes as whole
+numbers of steps, where float error can't make equal changes look different. It
+computes the scale from the prints and again from the whole steps, and uses the
+second if the two differ by more than one part in a billion. That happens when a
+print has very many digits, or when a supplied grid is coarser than the prints.
 
 In the backtest below, the MAD sets the scale for 51,684 of the 52,350 distinct
 training histories, and the mean absolute deviation sets it for the other 666.
 
-The built-ins fit `y_std` under fixed priors, so a forecast moves and rescales
-with its history. The tests check this on a 1/8 grid: rescaling the history and
-the grid by a power of two rescales every unrounded predictive quantile exactly,
-and shifts of up to 1,000 move the quantiles to within
-`1e-9 * (1 + |quantile| + |shift|)`.
+The built-ins fit only `y_std` and the ratio of the grid to the scale, so a
+forecast moves with its history, and rescales with it when the grid rescales too.
+The tests check this on a 1/8 grid: rescaling the history and the grid by a power
+of two rescales every unrounded predictive quantile exactly, and shifts of up to
+1,000 move the quantiles to within `1e-9 * (1 + |quantile| + |shift|)`.
 
 ## Output
 
@@ -149,9 +151,9 @@ reporting grid. Otherwise `backtestScore` is null.
 
 ### Replay
 
-The sampler seed derives from the candidate id, so the same target, history and
-program give the same draws. A trace that records a candidate's JSON can
-therefore replay its fit:
+The sampler seed derives from the candidate id, which covers the target, history
+and program. The same three with the same grid give the same draws. A trace that
+records a candidate's JSON can therefore replay its fit:
 
 ```bash
 uv run --extra stan python scripts/run_time_series_models.py --replay-stanli candidates.json
@@ -176,8 +178,8 @@ In fast mode, an agent publishes a point and an 80% interval. It takes the
 candidate's point, p10 and p90, and Thesis seeds an `interval_anchor_v1` CDF
 from them. The site rounds each CDF value to 12 significant digits, which can
 merge the values of an interval that is very narrow for its level.
-[Issue 477](https://github.com/ThesisInstitute/thesis/issues/477) tracks refusing
-such a CDF before it reaches the site.
+[Issue 477](https://github.com/ThesisInstitute/thesis/issues/477) covers the
+backtest side: its scorer should refuse such a CDF as the site's does.
 
 In ladder mode, an agent publishes a threshold ladder, and the 19 posterior
 quantiles form one: the quantile values set the thresholds, probabilities 0.05

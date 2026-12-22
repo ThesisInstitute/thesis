@@ -192,7 +192,25 @@ def test_the_scale_matches_exact_arithmetic_on_grid_steps(places, start, steps):
     loc, scale = standardization(values, grid)
 
     assert loc == values[-1]
-    assert scale == pytest.approx(exact_scale(prints) * grid, rel=1e-3)
+    assert scale == pytest.approx(exact_scale(prints) * grid, rel=2e-9)
+
+
+@settings(max_examples=500, deadline=None)
+@given(
+    values=st.lists(
+        st.floats(min_value=-1e9, max_value=1e9, allow_subnormal=False),
+        min_size=1,
+        max_size=20,
+    ),
+    grid=st.one_of(st.none(), st.floats(min_value=1e-5, max_value=1e9)),
+)
+def test_every_history_a_grid_holds_gets_a_positive_scale(values, grid):
+    # The prints needn't sit on the grid.
+    grid = observation_grid(values) if grid is None else grid
+    data = stan_candidates.stan_data(values, grid)
+
+    assert data["y_scale"] > 0.1 * grid
+    assert all(math.isfinite(value) for value in data["y_std"])
 
 
 @settings(deadline=None)
@@ -226,12 +244,48 @@ def test_shifts_keep_the_scale_and_rescaling_rescales_it(prints, shift, power):
         ([0.0, 0.0, 0.0, 0.0, 4.0], 1.0, math.sqrt(math.pi / 2) * 1.5),
         ([0.3, 0.4, 0.5, 0.6], 0.1, 0.1),
         ([0.3, 0.1 + 0.2, 0.1 + 0.2], 0.1, 0.1),
+        ([4.0], 0.1, 0.1),
         ([1e12, 1e12, 1e12 + 1], 0.1, 0.7413),
+        ([9e12 + 0.03, 9e12 + 0.05, 9e12 + 0.08], 0.01, 0.007413),
+        ([4.0, 4.25, 4.5], 0.5, 0.37065),
+        ([1e11, 1e11 + 0.5, 1e11 + 1], None, 0.7413),
     ],
-    ids=["mad", "mean-deviation", "equal-changes", "flat", "far-from-zero"],
+    ids=[
+        "mad",
+        "mean-deviation",
+        "equal-changes",
+        "flat",
+        "one-print",
+        "far-from-zero",
+        "cents-on-trillions",
+        "off-a-supplied-grid",
+        "off-the-inferred-grid",
+    ],
 )
 def test_each_rule_sets_the_scale(values, grid, scale):
-    assert standardization(values, grid)[1] == pytest.approx(scale, rel=1e-9)
+    grid = observation_grid(values) if grid is None else grid
+    assert standardization(values, grid)[1] == pytest.approx(scale, rel=2e-9)
+
+
+def test_an_ordinary_scale_keeps_the_bits_of_the_float_subtraction():
+    # The committed backtest rows were fitted with these bits.
+    assert standardization([0.3, 0.4, 0.5, 0.6], 0.1)[1] == 0.4 - 0.3 != 0.1
+
+
+def test_stan_data_gives_every_program_the_raw_and_standardized_prints():
+    assert stan_candidates.stan_data([1.0, 1.5, 2.0], 0.25) == {
+        "N": 3,
+        "y": [1.0, 1.5, 2.0],
+        "y_std": [-2.0, -1.0, 0.0],
+        "y_loc": 2.0,
+        "y_scale": 0.5,
+        "y_grid": 0.25,
+    }
+
+
+def test_the_inferred_grid_keeps_twelve_significant_digits():
+    assert observation_grid([1.00000000001]) == 1e-11
+    assert observation_grid([1.000000000001]) == 1.0
 
 
 @pytest.mark.parametrize(
@@ -246,6 +300,9 @@ def test_each_rule_sets_the_scale(values, grid, scale):
         ([-1e308, 0.0, 1e308], None, "coarser grid"),
         ([-1e308, 0.0, 1e308], 1e300, "overflows a float"),
         ([-9e307, -4e307, 2e307, 9e307], 1e300, "overflows a float"),
+        # The standardized prints are finite here and only the scale overflows.
+        ([-8e307, 8e307, -8e307], 1e300, "overflows a float"),
+        ([0.0] * 30 + [5e-324], 5e-324, "too small for a float"),
     ],
 )
 def test_the_builder_refuses_a_history_its_grid_cannot_hold(
@@ -284,13 +341,73 @@ def test_rounded_endpoints_bracket_the_point_where_the_increment_cannot(
         )
 
 
+def test_the_intervals_end_at_their_own_percentiles():
+    quantiles = {level: level for level in QUANTILE_LEVELS}
+
+    assert stan_candidates.rounded_summary(quantiles, None) == (
+        0.5,
+        0.1,
+        0.9,
+        0.05,
+        0.95,
+    )
+
+
 def test_rounded_endpoints_refuse_to_leave_the_float_range():
-    with pytest.raises(ValueError, match="not finite"):
-        stan_candidates.rounded_summary(
-            dict.fromkeys(QUANTILE_LEVELS, sys.float_info.max), None
-        )
+    for extreme in (sys.float_info.max, -sys.float_info.max):
+        with pytest.raises(ValueError, match="not finite"):
+            stan_candidates.rounded_summary(
+                dict.fromkeys(QUANTILE_LEVELS, extreme), None
+            )
     with pytest.raises(ValueError, match="too large to round"):
         stan_candidates.rounded_summary(dict.fromkeys(QUANTILE_LEVELS, 1e300), 1e-12)
+
+
+@pytest.mark.parametrize(
+    "change, warns",
+    [
+        ({}, False),
+        ({"maxRhat": 1.01}, False),
+        ({"maxRhat": None}, False),
+        ({"maxRhat": 1.011}, True),
+        ({"divergences": 1}, True),
+        ({"nonFiniteRhat": 1}, True),
+    ],
+)
+def test_a_failed_diagnostic_ends_the_lines_with_a_warning(change, warns):
+    sampler = {"divergences": 0, "maxRhat": 1.0, "minEssBulk": 900, "nonFiniteRhat": 0}
+    quantiles = {level: level for level in QUANTILE_LEVELS}
+    lines = stan_candidates.diagnostic_lines(
+        "stanli-ar1-t", 1, 4000, sampler | change, quantiles
+    )
+
+    assert (lines[-1] == stan_candidates.SAMPLER_WARNING) == warns
+
+
+def test_every_fit_gets_the_grid_and_the_seed_its_own_id_gives(monkeypatch):
+    fits = []
+
+    def sample(source, data, seed):
+        fits.append((data["y_grid"], seed))
+        sampler = {"maxRhat": None, "minEssBulk": None}
+        return [1.0], sampler | {"nonFiniteRhat": 0, "divergences": 0}
+
+    monkeypatch.setattr(stan_candidates, "sample_next", sample)
+    # The first cutoff alone would infer a grid of 1, and all five prints 0.1.
+    history = normalize_history(as_history([1.0, 2.0, 3.0, 4.5, 5.0]))
+    candidate = build(history=history, grid=0.25)
+    ids = [candidate.candidate_id] + [
+        candidate_id(
+            "test.series:next:walk-forward",
+            history[cutoff].period,
+            "stanli",
+            candidate.model_name,
+            history[:cutoff],
+        )
+        for cutoff in (3, 4)
+    ]
+
+    assert fits == [(0.25, stanli_seed(identifier)) for identifier in ids]
 
 
 def test_resolve_program_guards_custom_and_builtin_names():
@@ -921,6 +1038,10 @@ def note_a_revision_on_every_print(record):
         point["revised"] = 99.0
 
 
+def supply_true_as_the_grid(record):
+    record["posteriorPredictive"]["standardization"]["yGrid"] = True
+
+
 def carry_an_include_map(record):
     record["posteriorPredictive"]["program"]["includes"] = {"gen.stan": "..."}
 
@@ -948,7 +1069,38 @@ def carry_an_include_map(record):
             lambda record: record.update(pointEstimateOverride=77),
         ),
         ("posteriorPredictive.program", carry_an_include_map),
-        ("a\\nb", lambda record: record.update({"a\nb": 1})),
+        ('"a\\nb"', lambda record: record.update({"a\nb": 1})),
+        ('""', lambda record: record.update({"": 1})),
+        (
+            '"posteriorPredictive.seed"',
+            lambda record: record.update({"posteriorPredictive.seed": 1}),
+        ),
+        (
+            '"pointEstimate, interval80"',
+            lambda record: record.update({"pointEstimate, interval80": 1}),
+        ),
+        (
+            'posteriorPredictive."a.b"',
+            lambda record: record["posteriorPredictive"].update({"a.b": 1}),
+        ),
+        (
+            "posteriorPredictive.extra",
+            lambda record: record["posteriorPredictive"].update(extra=None),
+        ),
+        (
+            "posteriorPredictive.seed",
+            lambda record: record["posteriorPredictive"].pop("seed"),
+        ),
+        ("generatedAt", lambda record: record.update(generatedAt=True)),
+        (
+            "posteriorPredictive.roundIncrement",
+            lambda record: record["posteriorPredictive"].update(roundIncrement=True),
+        ),
+        (
+            "posteriorPredictive.roundIncrement",
+            lambda record: record["posteriorPredictive"].update(roundIncrement="1"),
+        ),
+        ("posteriorPredictive.standardization", supply_true_as_the_grid),
     ],
     ids=[
         "string-prints",
@@ -960,15 +1112,47 @@ def carry_an_include_map(record):
         "extra-field",
         "include-map",
         "newline-key",
+        "empty-key",
+        "key-spelled-like-a-nested-one",
+        "key-spelled-like-two",
+        "dotted-nested-key",
+        "extra-nested-field",
+        "missing-seed",
+        "true-date",
+        "true-increment",
+        "string-increment",
+        "true-grid",
     ],
 )
 def test_replay_flags_a_value_the_builder_would_type_or_name_differently(field, tamper):
     # Python's == calls 4.0 and 4 equal, and float() reads "1.3"; the builder
     # writes neither, so replay compares each field as JSON text.
-    record = replay_record()
+    # A grid and an increment of 1, so that true stands for the same number.
+    record = replay_record(grid=1.0, round_increment=1.0)
     tamper(record)
 
     assert stan_candidates.replay_mismatches(record) == [field]
+
+
+@requires_stanli
+def test_replay_keeps_the_case_of_a_target_id():
+    record = replay_record()
+    record["targetDataPointId"] = "Test.Series"
+
+    replayed = stan_candidates.replay_stanli_candidate(record)
+    assert replayed["targetDataPointId"] == "Test.Series"
+
+
+@requires_stanli
+@pytest.mark.parametrize(
+    "candidate", [{"modelName": CUSTOM_MODEL}, {"posteriorPredictive": {}}]
+)
+def test_cli_replay_refuses_a_stanli_entry_that_hides_its_library(tmp_path, candidate):
+    # The genuine record beside it keeps the no-candidates refusal out of play.
+    path = tmp_path / "set.json"
+    path.write_text(json.dumps({"candidates": [replay_record(), candidate]}))
+
+    assert main(["--replay-stanli", str(path)]) == 1
 
 
 @requires_stanli
@@ -1280,7 +1464,7 @@ def test_cli_replay_refuses_malformed_and_mislabeled_records(tmp_path, capsys):
     assert "skipped 1 candidates from other libraries" in out
     assert out.count("replayed exactly") == 1
 
-    genuine["posteriorPredictive"]["roundIncrement"] = "0.1"
+    genuine["posteriorPredictive"]["roundIncrement"] = [0.1]
     path.write_text(json.dumps({"candidates": [genuine, 7]}))
 
     assert main(["--replay-stanli", str(path)]) == 1

@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from decimal import Decimal
 from statistics import median
 from typing import Any, Sequence
@@ -44,6 +45,7 @@ from brier.timeseries import (
     ensure_strictly_brackets_point,
     normalize_history,
     package_version,
+    quantile,
     round_values,
     utc_now,
     widen_equal_interval,
@@ -64,6 +66,7 @@ SAMPLER_WARNING = (
 # A float holds any number of up to 15 significant digits, so within this many
 # grid steps of zero each print names one step.
 MAX_GRID_STEPS = 1e15
+PLAIN_KEY = re.compile(r"[A-Za-z0-9_]+")
 TIE_WARNING = (
     "WARNING: posterior predictive quantiles tie, so they do not form a valid ladder"
 )
@@ -182,10 +185,6 @@ MIN_OBSERVATIONS: dict[str, int] = {
 }
 
 
-def stanli_model_names() -> tuple[str, ...]:
-    return (*STAN_PROGRAMS, CUSTOM_MODEL)
-
-
 def standardization(values: Sequence[float], grid: float) -> tuple[float, float]:
     """Return ``(y_loc, y_scale)``: the last print and a robust step scale.
 
@@ -195,10 +194,11 @@ def standardization(values: Sequence[float], grid: float) -> tuple[float, float]
     them are equal, the scale is the size of that change, or the grid for a flat
     history.
 
-    Prints are whole multiples of the grid, so the changes are compared as whole
-    numbers of grid steps. Float error in the prints can't make equal changes
-    differ, and moving every print by the same number of steps doesn't change
-    which rule applies.
+    Prints are whole multiples of the grid, so the changes are whole numbers of
+    grid steps and the scale has an exact value in steps. Subtracting the prints
+    as floats gives the same value to about nine digits on ordinary series, and
+    that result is returned. Where float error or a print off the grid makes the
+    two disagree, the exact one is.
     """
 
     if not (math.isfinite(grid) and grid > 0):
@@ -206,20 +206,28 @@ def standardization(values: Sequence[float], grid: float) -> tuple[float, float]
     if not max(abs(value) for value in values) <= MAX_GRID_STEPS * grid:
         raise ValueError(
             f"a print is more than {MAX_GRID_STEPS:.0e} steps of the grid {grid:g} "
-            "from zero; use a larger unit or a coarser grid"
+            "from zero; pass a coarser grid"
         )
     prints = [round(value / grid) for value in values]
     steps = [after - before for before, after in zip(prints, prints[1:])]
     changes = [after - before for before, after in zip(values, values[1:])]
-    if median_absolute_deviation(steps) > 0:
-        scale = 1.4826 * median_absolute_deviation(changes)
-    elif len(set(steps)) > 1:
-        average = sum(changes) / len(changes)
-        spread = sum(abs(change - average) for change in changes) / len(changes)
-        scale = math.sqrt(math.pi / 2) * spread
-    else:
-        scale = abs(changes[0]) if steps[0] else grid
-    return float(values[-1]), scale
+
+    def spread(amounts: Sequence[float]) -> float:
+        """The scale of the changes, in the unit ``amounts`` states them in."""
+
+        if median_absolute_deviation(steps) > 0:
+            return 1.4826 * median_absolute_deviation(amounts)
+        if len(set(steps)) > 1:
+            average = sum(amounts) / len(amounts)
+            deviations = [abs(amount - average) for amount in amounts]
+            return math.sqrt(math.pi / 2) * (sum(deviations) / len(deviations))
+        return abs(amounts[0])
+
+    if not any(steps):
+        return float(values[-1]), grid
+    exact = grid * spread(steps)
+    scale = spread(changes)
+    return float(values[-1]), scale if math.isclose(scale, exact) else exact
 
 
 def median_absolute_deviation(values: Sequence[float]) -> float:
@@ -231,6 +239,8 @@ def stan_data(values: Sequence[float], grid: float) -> dict[str, Any]:
     """The data every program receives."""
 
     loc, scale = standardization(values, grid)
+    if scale == 0:
+        raise ValueError("the scale is too small for a float")
     y_std = [(value - loc) / scale for value in values]
     if not all(math.isfinite(value) for value in (scale, *y_std)):
         raise ValueError("the standardized history overflows a float")
@@ -333,12 +343,15 @@ def build_stanli_candidate(
     seed = stanli_seed(identifier)
     values = [observation.value for observation in normalized_history]
     grid_inferred = grid is None
-    if grid is None:
-        grid = observation_grid(values)
+    # Replay copies these from a record. Recording them as one type each means a
+    # record that holds another type, such as true for 1.0, can't match.
+    grid = observation_grid(values) if grid is None else float(grid)
+    if round_increment is not None:
+        round_increment = float(round_increment)
     data = stan_data(values, grid)
     draws, sampler = sample_next(source, data, seed)
 
-    quantiles = {level: empirical_quantile(draws, level) for level in QUANTILE_LEVELS}
+    quantiles = {level: quantile(draws, level) for level in QUANTILE_LEVELS}
     point, p10, p90, p05, p95 = rounded_summary(quantiles, round_increment)
 
     latest = normalized_history[-1]
@@ -346,7 +359,7 @@ def build_stanli_candidate(
         candidate_id=identifier,
         target_data_point_id=target_data_point_id,
         target_period=target_period,
-        generated_at=generated_at or utc_now(),
+        generated_at=str(generated_at or utc_now()),
         train_cutoff=latest.period,
         library="stanli",
         library_version=package_version("stanli"),
@@ -633,7 +646,8 @@ def replay_mismatches(record: dict[str, Any]) -> list[str]:
     Fields compare as JSON text, so a string, a boolean or an integer where the
     builder writes a float differs, and so does a field only one side has. An
     entry of the posterior predictive block is named
-    ``posteriorPredictive.<entry>``.
+    ``posteriorPredictive.<entry>``. A key that isn't plain ASCII letters, digits
+    and underscores is JSON-quoted, so it can't read as another field or as two.
     """
 
     block = "posteriorPredictive"
@@ -641,8 +655,7 @@ def replay_mismatches(record: dict[str, Any]) -> list[str]:
 
     def differing(recorded: dict[str, Any], replayed: dict[str, Any]) -> list[str]:
         return [
-            # Escaped, so a recorded key can't break the report's line.
-            json.dumps(key)[1:-1]
+            key if PLAIN_KEY.fullmatch(key) else json.dumps(key)
             for key in {**replayed, **recorded}
             if key not in recorded
             or key not in replayed
@@ -653,17 +666,6 @@ def replay_mismatches(record: dict[str, Any]) -> list[str]:
     names = [name for name in differing(record, rebuilt) if name != block]
     nested = differing(record[block], rebuilt[block])
     return names + [f"{block}.{name}" for name in nested]
-
-
-def empirical_quantile(values: Sequence[float], probability: float) -> float:
-    ordered = sorted(values)
-    position = (len(ordered) - 1) * probability
-    lower = math.floor(position)
-    upper = math.ceil(position)
-    if lower == upper:
-        return ordered[lower]
-    weight = position - lower
-    return ordered[lower] * (1 - weight) + ordered[upper] * weight
 
 
 def backtest_stanli(
