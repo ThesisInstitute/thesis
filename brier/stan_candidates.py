@@ -196,7 +196,7 @@ def standardization(values: Sequence[float], grid: float) -> tuple[float, float]
     history.
 
     Prints are whole multiples of the grid, so the changes are whole numbers of
-    grid steps and fractions give the scale in steps without float error.
+    grid steps and fractions give their deviations without float error.
     Subtracting the prints as floats gives the same value to about nine digits on
     ordinary series, and that result is returned. Where float error or a print
     off the grid makes the two disagree, the one from whole steps is.
@@ -617,10 +617,10 @@ def replay_stanli_candidate(record: dict[str, Any]) -> dict[str, Any]:
     """Rebuild a stanli candidate from the inputs its own JSON records.
 
     The inputs are the target, history, model, rounding increment, creation time,
-    any grid the caller supplied, any custom program, and whether the record has
-    a walk-forward score. The builder derives everything else, the id, seed,
-    standardization, sampler settings and built-in program included, so an edit
-    to one of those shows up in :func:`replay_mismatches`.
+    any custom program, whether the grid was inferred, the grid if it wasn't, and
+    whether the record has a walk-forward score. The builder derives everything
+    else, the id, seed, ``yLoc``, ``yScale``, sampler settings and built-in program
+    included, so an edit to one of those shows up in :func:`replay_mismatches`.
     """
 
     block = record["posteriorPredictive"]

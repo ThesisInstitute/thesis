@@ -119,12 +119,18 @@ In the backtest below, the MAD sets the scale for 51,684 of the 52,350 distinct
 training histories, and the mean absolute deviation sets it for the other 666.
 
 The built-ins fit only `y_std` and the ratio of the grid to the scale. So when the
-prints sit on the grid, a forecast moves with its history, and rescales with it
-when the grid rescales too, up to float error. Off the grid, even a shift by one
-step can change how the prints round, and with it the scale and the forecast.
-The tests check this on a 1/8 grid: rescaling the history and the grid by a power
-of two rescales every unrounded predictive quantile exactly, and shifts of up to
-1,000 move the quantiles to within `1e-9 * (1 + |quantile| + |shift|)`.
+prints sit on the grid, the model's forecast moves with its history, and rescales
+with it when the grid rescales too. Off the grid, even a shift by one step can
+change how the prints round, and with it the scale and the forecast.
+
+The sampled quantiles follow exactly only when the float arithmetic does. The
+tests check a 1/8 grid, where it does: rescaling the history and the grid by a
+power of two rescales every unrounded predictive quantile exactly, and shifts of
+up to 1,000 move the quantiles to within `1e-9 * (1 + |quantile| + |shift|)`. On a
+decimal grid, float error in the shifted prints can send the sampler down another
+path, so the quantiles also move by Monte Carlo error. In one history of ten
+prints on a 0.1 grid, with a scale of 0.15, a shift of 1 moved a quantile by an
+extra 0.02.
 
 ## Output
 
@@ -170,11 +176,12 @@ increment, creation time, any supplied grid and any custom program. The record
 also says whether to infer the grid and whether to score the history. Replay
 rebuilds the candidate from these and compares the two field by field as JSON. It
 can't tell when an input was edited to another valid one that gives the same
-result, such as a new creation time or a dropped score. The builder derives everything else, such as the seed, the
-standardization, the sampler settings and a built-in's source, so an edit to one
-of those counts as a mismatch. So does a missing field, an extra field or a value
-of another JSON type. The command names the fields that differ and exits 1 on
-any mismatch, and on any record or file it can't read or refit.
+result, such as a new creation time or a dropped score. The builder derives
+everything else, such as the seed, `yLoc`, `yScale`, the sampler settings and a
+built-in's source, so an edit to one of those counts as a mismatch. So does a
+missing field, an extra field or a value of another JSON type. The command names
+the fields that differ and exits 1 on any mismatch, and on any record or file it
+can't read or refit.
 
 Replay compares exactly, so run it with the runner and stanli versions that
 built the record. The tests replay on the machine that fitted. No test compares

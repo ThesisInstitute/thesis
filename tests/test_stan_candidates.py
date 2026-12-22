@@ -200,7 +200,7 @@ def test_the_scale_matches_exact_arithmetic_on_grid_steps(places, start, steps):
     loc, scale = standardization(values, grid)
 
     assert loc == values[-1]
-    assert scale == pytest.approx(exact_scale(prints) * grid, rel=2e-9)
+    assert scale == pytest.approx(exact_scale(prints) * grid, rel=2e-9, abs=0)
 
 
 @settings(max_examples=500, deadline=None)
@@ -219,7 +219,7 @@ def test_the_scale_survives_huge_and_nearly_equal_changes(places, drift, extras)
     grid = 10.0**-places
 
     assert standardization(values, grid)[1] == pytest.approx(
-        exact_scale(prints) * grid, rel=2e-9
+        exact_scale(prints) * grid, rel=2e-9, abs=0
     )
 
 
