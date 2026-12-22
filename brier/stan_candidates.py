@@ -9,43 +9,20 @@ in the analyst's Linux sandbox. It is an optional dependency (the ``stan``
 extra) and is imported inside the builder.
 
 Every program receives the same data: ``N``, the raw history ``y``, its
-standardized form ``y_std = (y - y_loc) / y_scale``, ``y_loc``, ``y_scale`` and
-``y_grid``. ``y_loc`` is the last print, ``y_scale`` a robust scale of the
-one-step changes or one of its fallbacks (see ``standardization``), and
-``y_grid`` the increment the prints are reported on, inferred from their
-decimal places unless the caller gives one (0 turns the built-in programs'
-rounding term off and drops the grid from the scale's threshold and fallback;
-an inferred grid can be 0, as for ``[0.0, 5e-324, 1e-323]``). A program must
-expose a finite scalar output named ``y_next``, in raw units, and should define
-it in generated quantities as one draw from the next print's posterior
-predictive distribution. The builder checks the output's name, shape and finite
-draws, and refuses a ``y_next`` declared in parameters, which the R-hat check
-would skip. A program must be one file: the builder and replay refuse any
-``#include``, even in a comment, so a candidate's JSON carries the whole
-program. The built-in programs fit ``y_std`` under fixed priors. Multiplying
-the history and grid by a power of two multiplies a history- or grid-derived
-``y_scale`` by the same factor when both calculations stay in the normal
-floating-point range, including intermediate arithmetic. For the histories
-sampled in the tests, rescaling the history and an explicit grid by a power of
-two with the same seed rescaled every unrounded predictive quantile exactly.
-With the grid held fixed, an exact translation preserves ``y_scale`` when
-``1e-12 * max_abs_print <= 1e-6 * grid`` holds in floating-point arithmetic
-before and after the shift. Otherwise the scale's noise threshold grows with
-the largest absolute print, so a shift can change which rule sets the scale,
-and with it the forecast's width. When the shifted prints aren't exact in
-floating point, the shift changes their float error, which can carry a
-deviation near the threshold across it, and the sampler can amplify even a tiny
-change into differences of Monte Carlo size.
+standardized form ``y_std = (y - y_loc) / y_scale``, ``y_loc`` (the last print),
+``y_scale`` (a robust scale of the one-step changes, see ``standardization``) and
+``y_grid``, the increment the prints are reported on. A program must expose a
+finite scalar ``y_next``, in raw units, and should define it in generated
+quantities as one draw from the next print's posterior predictive distribution.
+It must be one file, so a candidate's JSON carries the whole program.
 
-Official prints are rounded, and rounded series repeat a print often.
-Repeated prints can make a Student-t likelihood favor scales near zero and
-produce a nearly degenerate forecast. The built-in programs treat each print
-as the latent value plus rounding error uniform on half a grid step either way
-(variance ``y_grid**2 / 12``), and approximate that noise by adding its
-contribution, for every print a residual involves, to the squared Student-t
-scale. A positive ``y_grid`` keeps that scale bounded away from zero. The
-programs ignore the correlation that shared rounding errors induce across
-neighboring residuals.
+Agencies round official prints, so a series often repeats one, and repeated
+prints can make a Student-t likelihood favor scales near zero. The built-in
+programs treat each print as the latent value plus rounding error uniform on
+half a grid step either way (variance ``y_grid**2 / 12``). They approximate that
+noise by adding its contribution, for every print a residual involves, to the
+squared Student-t scale, and ignore the correlation that shared rounding errors
+induce across neighboring residuals.
 """
 
 from __future__ import annotations
@@ -55,6 +32,7 @@ import json
 import math
 import re
 from decimal import Decimal
+from fractions import Fraction
 from statistics import median
 from typing import Any, Sequence
 
@@ -68,6 +46,7 @@ from brier.timeseries import (
     ensure_strictly_brackets_point,
     normalize_history,
     package_version,
+    quantile,
     round_values,
     utc_now,
     widen_equal_interval,
@@ -85,6 +64,10 @@ CUSTOM_MODEL = "stanli-custom"
 SAMPLER_WARNING = (
     "WARNING: sampler diagnostics failed; treat this candidate as unreliable"
 )
+# A float holds any number of up to 15 significant digits, so within this many
+# grid steps of zero each print names one step.
+MAX_GRID_STEPS = 1e15
+PLAIN_KEY = re.compile(r"[A-Za-z0-9_]+")
 TIE_WARNING = (
     "WARNING: posterior predictive quantiles tie, so they do not form a valid ladder"
 )
@@ -203,77 +186,73 @@ MIN_OBSERVATIONS: dict[str, int] = {
 }
 
 
-def stanli_model_names() -> tuple[str, ...]:
-    return (*STAN_PROGRAMS, CUSTOM_MODEL)
-
-
-def standardization(values: Sequence[float], grid: float = 0.0) -> tuple[float, float]:
+def standardization(values: Sequence[float], grid: float) -> tuple[float, float]:
     """Return ``(y_loc, y_scale)``: the last print and a robust step scale.
 
-    The scale comes from the median absolute deviation (MAD) of the one-step
-    changes. Rounded series often repeat a print or a change, which can zero
-    the MAD, so the mean absolute deviation backs it up.
+    The scale is ``1.4826`` times the median absolute deviation (MAD) of the
+    one-step changes. When more than half the changes are equal the MAD is 0, so
+    ``sqrt(pi / 2)`` times the mean absolute deviation replaces it. When all of
+    them are equal, the scale is the size of that change, or the grid for a flat
+    history.
 
-    Both count only past a noise threshold,
-    ``max(1e-6 * grid, 1e-12 * max_abs_print)`` in floating-point arithmetic.
-    Float error makes equal decimal changes differ slightly (``4.1 - 4.0`` and
-    ``104.1 - 104.0`` are both one step of 0.1 but differ in the 14th digit),
-    and that error grows with the level. The threshold is meant to keep that
-    error from making either deviation count when its exact value is 0. When
-    the threshold rounds to 0 or to the smallest positive float, which happens
-    when no print exceeds about 7.4e-312 in absolute value and the grid, given
-    or inferred, is below about 7.4e-318, float error can make even such a
-    deviation count. At larger scales too, float error can push a deviation
-    just under the threshold over it: the exact MAD of
-    ``[100000.123456, 100000.1234562, 100000.1234562]`` is 1e-7, under its
-    threshold of about 1.000001e-7, but its float MAD is above it. Use
-    ``1.4826 * MAD`` when
-    that product exceeds ``1.4826 * threshold`` in floating-point arithmetic.
-    Otherwise, use ``sqrt(pi/2) * mean absolute deviation`` when the unscaled
-    mean absolute deviation exceeds the threshold. If neither check passes,
-    use the absolute first change, then a positive grid, then 1. The absolute
-    first change has no threshold, so a computed history such as
-    ``[0.3, 0.1 + 0.2, 0.1 + 0.2]`` takes its float error, about 5.6e-17, as
-    the scale. A history of finite floats raises ``ValueError`` when one of
-    its changes overflows a float or when float overflow makes its scale
-    infinite.
-    Multiplying
-    the history and grid by a power of two multiplies a history- or
-    grid-derived scale by the same factor when both calculations stay in the
-    normal floating-point range, including intermediate arithmetic.
-
-    With the grid held fixed, an exact translation preserves the scale when
-    ``1e-12 * max_abs_print <= 1e-6 * grid`` holds in floating-point arithmetic
-    before and after the shift. Otherwise the threshold grows with the largest
-    print, so a shift can change which rule sets the scale even when every
-    print and change stays exact. The threshold applies to the two deviations,
-    not to each change: with grid 0.1, ``[0, 0, 1]`` has scale 0.7413, and
-    shifted by 1e12 its deviations fall under the threshold and the scale falls
-    to the grid.
-    ``[0, 0, 1, 2, 4]`` falls to the grid when shifted by 2**39, although each
-    of its nonzero deviations, 1, stays above that threshold of 0.55.
+    Prints are whole multiples of the grid, so the changes are whole numbers of
+    grid steps and fractions give their deviations without float error.
+    Subtracting the prints as floats gives the same value to about nine digits on
+    ordinary series, and that result is returned. Where float error or a print
+    off the grid makes the two disagree, the one from whole steps is.
     """
 
-    loc = float(values[-1])
-    diffs = [values[index] - values[index - 1] for index in range(1, len(values))]
-    if not all(math.isfinite(diff) for diff in diffs):
-        raise ValueError("the history's changes or their scale overflow a float")
-    scale = 0.0
-    if diffs:
-        noise = max(grid * 1e-6, 1e-12 * max(abs(float(value)) for value in values))
-        center = median(diffs)
-        scale = 1.4826 * median(abs(diff - center) for diff in diffs)
-        if not scale > 1.4826 * noise:
-            average = sum(diffs) / len(diffs)
-            spread = sum(abs(diff - average) for diff in diffs) / len(diffs)
-            scale = math.sqrt(math.pi / 2) * spread if spread > noise else 0.0
-        if not scale > 0:
-            scale = abs(diffs[0])
-    if not math.isfinite(scale):
-        raise ValueError("the history's changes or their scale overflow a float")
-    if not scale > 0:
-        scale = grid if grid > 0 else 1.0
-    return loc, scale
+    if not (math.isfinite(grid) and grid > 0):
+        raise ValueError("grid must be a finite positive increment")
+    if not max(abs(value) for value in values) <= MAX_GRID_STEPS * grid:
+        raise ValueError(
+            f"a print is more than {MAX_GRID_STEPS:.0e} steps of the grid {grid:g} "
+            "from zero; pass a coarser grid"
+        )
+    prints = [round(value / grid) for value in values]
+    steps = [Fraction(after - before) for before, after in zip(prints, prints[1:])]
+    changes = [after - before for before, after in zip(values, values[1:])]
+
+    def spread(amounts: Sequence[Any]) -> Any:
+        """The scale of the changes, in the unit ``amounts`` states them in."""
+
+        if median_absolute_deviation(steps) > 0:
+            return 1.4826 * median_absolute_deviation(amounts)
+        if len(set(steps)) > 1:
+            average = sum(amounts) / len(amounts)
+            deviations = [abs(amount - average) for amount in amounts]
+            return math.sqrt(math.pi / 2) * (sum(deviations) / len(deviations))
+        return abs(amounts[0])
+
+    if not any(steps):
+        return float(values[-1]), grid
+    exact = grid * spread(steps)
+    scale = spread(changes)
+    return float(values[-1]), scale if math.isclose(scale, exact) else exact
+
+
+def median_absolute_deviation(values: Sequence[Any]) -> Any:
+    center = median(values)
+    return median(abs(value - center) for value in values)
+
+
+def stan_data(values: Sequence[float], grid: float) -> dict[str, Any]:
+    """The data every program receives."""
+
+    loc, scale = standardization(values, grid)
+    if scale == 0:
+        raise ValueError("the scale is too small for a float")
+    y_std = [(value - loc) / scale for value in values]
+    if not all(math.isfinite(value) for value in (scale, *y_std)):
+        raise ValueError("the standardized history overflows a float")
+    return {
+        "N": len(values),
+        "y": list(values),
+        "y_std": y_std,
+        "y_loc": loc,
+        "y_scale": scale,
+        "y_grid": grid,
+    }
 
 
 def observation_grid(values: Sequence[float]) -> float:
@@ -281,8 +260,8 @@ def observation_grid(values: Sequence[float]) -> float:
 
     The grid is ``10**-d`` for the most decimal places any print shows, trailing
     zeros dropped, once every print is rounded to 12 significant digits at the
-    scale of the largest. Whole-number prints give 1, and float noise such as
-    ``0.1 + 0.2`` or ``0.3 - (0.1 + 0.2)`` does not shrink the grid.
+    scale of the largest. That rounding drops float noise such as the last
+    digits of ``0.1 + 0.2``. Whole-number prints give 1.
     """
 
     finite = [float(value) for value in values if math.isfinite(value)]
@@ -340,15 +319,13 @@ def build_stanli_candidate(
     program: str | None = None,
     grid: float | None = None,
     backtest: bool = True,
-    legacy_endpoints: bool = False,
 ) -> ForecastModelCandidate:
     """Fit a stanli program and summarize its posterior predictive draws.
 
     ``model`` names a built-in program, or ``stanli-custom`` with ``program``
     holding Stan source that follows the module's data contract. ``grid`` is
     the increment the history is reported on; by default it is inferred from
-    the prints' decimal places. ``legacy_endpoints`` is for replay only: see
-    :func:`rounded_summary`. It applies to the walk-forward fits as well.
+    the prints' decimal places.
     """
 
     source = resolve_program(model, program)
@@ -367,26 +344,23 @@ def build_stanli_candidate(
     seed = stanli_seed(identifier)
     values = [observation.value for observation in normalized_history]
     grid_inferred = grid is None
-    if grid is None:
-        grid = observation_grid(values)
-    elif not (math.isfinite(grid) and grid >= 0):
-        raise ValueError("grid must be a finite non-negative increment")
-    loc, scale = standardization(values, grid)
-    draws, sampler = sample_next(
-        source, normalized_history, loc=loc, scale=scale, grid=grid, seed=seed
-    )
+    # Replay copies these from a record. Recording them as one type each means a
+    # record that holds another type, such as true for 1.0, can't match.
+    grid = observation_grid(values) if grid is None else float(grid)
+    if round_increment is not None:
+        round_increment = float(round_increment)
+    data = stan_data(values, grid)
+    draws, sampler = sample_next(source, data, seed)
 
-    quantiles = {level: empirical_quantile(draws, level) for level in QUANTILE_LEVELS}
-    point, p10, p90, p05, p95 = rounded_summary(
-        quantiles, round_increment, legacy_endpoints=legacy_endpoints
-    )
+    quantiles = {level: quantile(draws, level) for level in QUANTILE_LEVELS}
+    point, p10, p90, p05, p95 = rounded_summary(quantiles, round_increment)
 
     latest = normalized_history[-1]
     return ForecastModelCandidate(
         candidate_id=identifier,
         target_data_point_id=target_data_point_id,
         target_period=target_period,
-        generated_at=generated_at or utc_now(),
+        generated_at=str(generated_at or utc_now()),
         train_cutoff=latest.period,
         library="stanli",
         library_version=package_version("stanli"),
@@ -407,7 +381,6 @@ def build_stanli_candidate(
                 program=source,
                 grid=grid,
                 target_data_point_id=f"{target_data_point_id}:{target_period}",
-                legacy_endpoints=legacy_endpoints,
             )
             if backtest
             else None
@@ -423,8 +396,8 @@ def build_stanli_candidate(
             "seed": seed,
             "quantiles": quantile_rows(quantiles),
             "standardization": {
-                "yLoc": loc,
-                "yScale": scale,
+                "yLoc": data["y_loc"],
+                "yScale": data["y_scale"],
                 "yGrid": grid,
                 "gridInferred": grid_inferred,
             },
@@ -442,19 +415,13 @@ def build_stanli_candidate(
 def rounded_summary(
     quantiles: dict[float, float],
     round_increment: float | None,
-    *,
-    legacy_endpoints: bool = False,
 ) -> tuple[float, float, float, float, float]:
     """Round the predictive quantiles a candidate publishes.
 
     Returns ``(point, p10, p90, p05, p95)`` from the median and the 10th, 90th,
-    5th and 95th percentiles, with ``p05 <= p10 < point < p90 <= p95``. When a
-    step of the rounding increment can't move an endpoint off the point, as at
-    1e14 with an increment of 0.0001, the endpoint moves to the next float, and
-    a non-finite endpoint raises ``ValueError``. With ``legacy_endpoints``,
-    such an endpoint stays on the point and a non-finite endpoint is returned
-    rather than refused, as in builds before commit 22b08c84;
-    replay uses it only when asked, for candidates those builds wrote.
+    5th and 95th percentiles, with ``p05 <= p10 < point < p90 <= p95``. Where a
+    step of the rounding increment can't move an endpoint off the point, the
+    endpoint moves to the next float.
     """
 
     point, p10, p90, p05, p95 = round_values(
@@ -471,35 +438,9 @@ def rounded_summary(
         p10, p90 = widen_equal_interval(point, round_increment)
     p10, p90 = ensure_strictly_brackets_point(point, p10, p90, round_increment)
     p05, p95 = ensure_strictly_brackets_point(point, p05, p95, round_increment)
-    if not legacy_endpoints:
-        p10, p90 = next_float_outside(point, p10, p90)
-        p05, p95 = next_float_outside(point, p05, p95)
+    p10, p90 = next_float_outside(point, p10, p90)
+    p05, p95 = next_float_outside(point, p05, p95)
     return point, p10, p90, min(p05, p10), max(p95, p90)
-
-
-def interval_touches_point(record: dict[str, Any]) -> bool:
-    """Whether a record's 80% or 90% interval has an endpoint on its point.
-
-    This version builds one only with ``legacy_endpoints``, as builds before
-    commit 22b08c84 did when a step of the rounding increment couldn't move the
-    endpoint off the point.
-    """
-
-    point = record.get("pointEstimate")
-    ends = [
-        interval.get(side)
-        for key in ("interval80", "interval90")
-        if isinstance(interval := record.get(key), dict)
-        for side in ("lower", "upper")
-    ]
-    return type(point) is float and any(
-        type(end) is float and end == point for end in ends
-    )
-
-
-class NonFiniteEndpointError(ValueError):
-    """An interval endpoint is not finite. Builds before commit 22b08c84 kept
-    such an endpoint, so replay names ``--legacy-endpoints`` on this refusal."""
 
 
 def next_float_outside(point: float, lower: float, upper: float) -> tuple[float, float]:
@@ -510,7 +451,7 @@ def next_float_outside(point: float, lower: float, upper: float) -> tuple[float,
     if not upper > point:
         upper = math.nextafter(point, math.inf)
     if not (math.isfinite(lower) and math.isfinite(upper)):
-        raise NonFiniteEndpointError("an interval endpoint is not finite")
+        raise ValueError("an interval endpoint is not finite")
     return lower, upper
 
 
@@ -599,13 +540,7 @@ def program_sha256(source: str) -> str:
 
 
 def sample_next(
-    source: str,
-    history: Sequence[TimeSeriesObservation],
-    *,
-    loc: float,
-    scale: float,
-    grid: float,
-    seed: int,
+    source: str, data: dict[str, Any], seed: int
 ) -> tuple[list[float], dict[str, Any]]:
     """Sample ``y_next`` and return its draws with sampler diagnostics.
 
@@ -613,15 +548,9 @@ def sample_next(
     than ``y_next`` and the sampler's own columns. stanli reports NaN for a
     constant column, such as a transformed parameter fixed by the data, so
     those columns drop out; a non-finite R-hat on a varying parameter counts
-    as a failure. A history whose standardized prints overflow a float, as
-    when a print's distance from the last one does, raises ``ValueError``
-    before any fit.
+    as a failure.
     """
 
-    values = [point.value for point in history]
-    y_std = [(value - loc) / scale for value in values]
-    if not all(math.isfinite(value) for value in y_std):
-        raise ValueError("the history's standardized prints overflow a float")
     try:
         import stanli
     except ModuleNotFoundError as exc:
@@ -630,14 +559,6 @@ def sample_next(
             "or request a non-stanli model"
         ) from exc
 
-    data = {
-        "N": len(values),
-        "y": values,
-        "y_std": y_std,
-        "y_loc": loc,
-        "y_scale": scale,
-        "y_grid": grid,
-    }
     try:
         stan_model = stanli.Model(stan_code=source, data=data, seed=seed)
     except RuntimeError as exc:
@@ -692,77 +613,19 @@ def sample_next(
     return draws, sampler
 
 
-def replay_stanli_candidate(
-    record: dict[str, Any], *, legacy_endpoints: bool = False
-) -> dict[str, Any]:
-    """Rebuild a stanli candidate from its own JSON.
+def replay_stanli_candidate(record: dict[str, Any]) -> dict[str, Any]:
+    """Rebuild a stanli candidate from the inputs its own JSON records.
 
-    The record carries everything the fit depends on: the program source, the
-    history, the grid and the rounding increment. Replay first refuses, with a
-    ``ValueError``, a record whose inputs no build of this version takes: a
-    source that does not match its recorded hash, model name or, for a
-    built-in, this version's program; a source with ``#include``; sampler
-    settings other than this version's; quantile levels other than the 19; or
-    a candidate id, seed, standardization or inferred grid that does not follow
-    from the record. It then runs the builder on the record's inputs, with a
-    walk-forward score when the record has one, and returns the candidate as
-    JSON holds it, for :func:`replay_mismatches` to compare with the record.
-    ``legacy_endpoints`` rebuilds with the endpoint rule of builds before
-    commit 22b08c84 (see :func:`rounded_summary`), in the candidate's own fit
-    and in each walk-forward fit, and changes nothing else.
+    The inputs are the target, history, model, rounding increment, creation time,
+    any custom program, whether the grid was inferred, the grid if it wasn't, and
+    whether the record has a walk-forward score. The builder derives everything
+    else, the id, seed, ``yLoc``, ``yScale``, sampler settings and built-in program
+    included, so an edit to one of those shows up in :func:`replay_mismatches`.
     """
 
     block = record["posteriorPredictive"]
-    source = block["program"]["source"]
-    if program_sha256(source) != block["program"]["sha256"]:
-        raise ValueError("recorded Stan source does not match its recorded hash")
-    model = record["modelName"]
-    if block["program"]["name"] != model:
-        raise ValueError("recorded program name does not match the model name")
-    if model in STAN_PROGRAMS:
-        if source != STAN_PROGRAMS[model]:
-            raise ValueError(
-                f"recorded source is not this version's built-in {model} program"
-            )
-    elif model == CUSTOM_MODEL:
-        reject_includes(source)
-    else:
-        raise ValueError(f"Unsupported stanli model {model!r}")
-    settings = (block["chains"], block["warmup"], block["samplesPerChain"])
-    if settings != (CHAINS, WARMUP, SAMPLES_PER_CHAIN):
-        raise ValueError(
-            "recorded sampler settings are not this version's "
-            f"{CHAINS} chains, {WARMUP} warmup and {SAMPLES_PER_CHAIN} draws per chain"
-        )
-    levels = tuple(row["probability"] for row in block["quantiles"])
-    if levels != QUANTILE_LEVELS:
-        raise ValueError("recorded quantiles must list the 19 levels 0.05 to 0.95")
-    history = stanli_history(record["history"])
-    identifier = candidate_id(
-        record["targetDataPointId"],
-        record["targetPeriod"],
-        "stanli",
-        model_key(model, source),
-        history,
-    )
-    if identifier != record["candidateId"]:
-        raise ValueError("candidate id does not follow from the record")
-    seed = stanli_seed(identifier)
-    if block["seed"] != seed:
-        raise ValueError("seed does not follow from the candidate id")
-    values = [observation.value for observation in history]
     scaling = block["standardization"]
-    grid = scaling["yGrid"]
-    if not (isinstance(grid, (int, float)) and math.isfinite(grid) and grid >= 0):
-        raise ValueError("grid must be a finite non-negative increment")
-    if not isinstance(scaling["gridInferred"], bool):
-        raise ValueError("gridInferred must be true or false")
-    if scaling["gridInferred"] and grid != observation_grid(values):
-        raise ValueError("inferred grid does not follow from the history")
-    loc, scale = standardization(values, grid)
-    if (scaling["yLoc"], scaling["yScale"]) != (loc, scale):
-        raise ValueError("standardization does not follow from the history")
-
+    model = record["modelName"]
     rebuilt = build_stanli_candidate(
         model=model,
         target_data_point_id=record["targetDataPointId"],
@@ -770,89 +633,41 @@ def replay_stanli_candidate(
         history=record["history"],
         generated_at=record["generatedAt"],
         round_increment=block["roundIncrement"],
-        program=source if model == CUSTOM_MODEL else None,
-        grid=None if scaling["gridInferred"] else grid,
+        program=block["program"]["source"] if model == CUSTOM_MODEL else None,
+        grid=None if scaling["gridInferred"] else scaling["yGrid"],
         # A build with backtest=False records no score, so only a recorded
         # score is recomputed.
         backtest=record["backtestScore"] is not None,
-        legacy_endpoints=legacy_endpoints,
     )
     return json.loads(json.dumps(rebuilt.as_dict()))
 
 
-def recorded_fields(record: dict[str, Any]) -> dict[tuple[str, ...], Any]:
-    """A candidate's fields as replay compares them, keyed by their path.
-
-    Each top-level field is one, keyed ``(name,)``, except that each entry of
-    the posterior predictive block is its own field, keyed
-    ``("posteriorPredictive", name)``. Paths keep the two levels apart, so a
-    top-level key spelled ``"posteriorPredictive.seed"`` can't stand in for the
-    block's seed.
-    """
-
-    fields: dict[tuple[str, ...], Any] = {
-        (key,): value for key, value in record.items() if key != "posteriorPredictive"
-    }
-    block = record.get("posteriorPredictive")
-    if isinstance(block, dict):
-        fields.update(
-            {("posteriorPredictive", key): value for key, value in block.items()}
-        )
-    elif "posteriorPredictive" in record:
-        fields[("posteriorPredictive",)] = block
-    return fields
-
-
-PLAIN_KEY = re.compile(r"[A-Za-z0-9_]+")
-
-
-def field_name(path: tuple[str, ...]) -> str:
-    """Name a field for a mismatch report: ``posteriorPredictive.seed`` for an
-    entry of the block, and a top-level key as written. A key that isn't plain
-    ASCII letters, digits and underscores is JSON-quoted, at either level, with
-    other characters escaped, so the report can't read as another field or as
-    two."""
-
-    return ".".join(
-        key if PLAIN_KEY.fullmatch(key) else json.dumps(key) for key in path
-    )
-
-
-def replay_mismatches(
-    record: dict[str, Any], *, legacy_endpoints: bool = False
-) -> list[str]:
+def replay_mismatches(record: dict[str, Any]) -> list[str]:
     """Replay a stanli record and name each field that differs from the rebuild.
 
     Fields compare as JSON text, so a string, a boolean or an integer where the
-    builder writes a float differs, and so does a field only one side has.
-    ``legacy_endpoints`` passes to :func:`replay_stanli_candidate`.
+    builder writes a float differs, and so does a field only one side has. An
+    entry of the posterior predictive block is named
+    ``posteriorPredictive.<entry>``. A key that isn't plain ASCII letters, digits
+    and underscores is JSON-quoted, so it can't read as another field or as two.
     """
 
-    replayed = recorded_fields(
-        replay_stanli_candidate(record, legacy_endpoints=legacy_endpoints)
-    )
-    recorded = recorded_fields(record)
-    paths = [*replayed, *(path for path in recorded if path not in replayed)]
+    block = "posteriorPredictive"
+    rebuilt = replay_stanli_candidate(record)
 
-    def text(fields: dict[tuple[str, ...], Any], path: tuple[str, ...]) -> str | None:
-        return json.dumps(fields[path], sort_keys=True) if path in fields else None
+    def differing(recorded: dict[str, Any], replayed: dict[str, Any]) -> list[str]:
+        return [
+            key if PLAIN_KEY.fullmatch(key) else json.dumps(key)
+            for key in {**replayed, **recorded}
+            if key not in recorded
+            or key not in replayed
+            or json.dumps(recorded[key], sort_keys=True)
+            != json.dumps(replayed[key], sort_keys=True)
+        ]
 
-    return [
-        field_name(path)
-        for path in paths
-        if text(replayed, path) != text(recorded, path)
-    ]
-
-
-def empirical_quantile(values: Sequence[float], probability: float) -> float:
-    ordered = sorted(values)
-    position = (len(ordered) - 1) * probability
-    lower = math.floor(position)
-    upper = math.ceil(position)
-    if lower == upper:
-        return ordered[lower]
-    weight = position - lower
-    return ordered[lower] * (1 - weight) + ordered[upper] * weight
+    names = [name for name in differing(record, rebuilt) if name != block]
+    nested = differing(record[block], rebuilt[block])
+    return names + [f"{block}.{name}" for name in nested]
 
 
 def backtest_stanli(
@@ -863,14 +678,12 @@ def backtest_stanli(
     grid: float | None = None,
     max_rows: int = BACKTEST_MAX_ROWS,
     target_data_point_id: str = "_backtest",
-    legacy_endpoints: bool = False,
 ) -> BacktestScore | None:
     """Walk forward one step over the most recent ``max_rows`` cutoffs.
 
     Every cutoff fits with the full history's grid when ``grid`` is None.
     Each cutoff's seed comes from ``target_data_point_id`` and the cutoff, so
-    two targets with the same history length draw different seeds. Each
-    cutoff's fit takes ``legacy_endpoints`` too (see :func:`rounded_summary`).
+    two targets with the same history length draw different seeds.
     """
 
     if grid is None:
@@ -895,7 +708,6 @@ def backtest_stanli(
             program=program if model == CUSTOM_MODEL else None,
             grid=grid,
             backtest=False,
-            legacy_endpoints=legacy_endpoints,
         )
         errors.append(abs(actual - candidate.point_estimate))
         interval_hits.append(

@@ -32,7 +32,12 @@ walk-forward scores, the stanli rows matched the 60-print run exactly, and 19 of
 the 164 `statsmodels` and `statsmodels-ladder` rows differed in CRPS or PIT by
 less than one part in 100 million.
 
-The 36-print rows use the current stanli scale. Correcting float error in equal
+The rows in both folders use the scales the current code gives. The code now
+compares changes as whole numbers of grid steps, and on all 52,350 distinct
+training histories, walk-forward prefixes included, its scale equals the one
+behind these rows bit for bit.
+
+An earlier fix did change some 36-print rows. Correcting float error in equal
 decimal changes affects 15 of the 52,350 distinct training histories that the
 157,050 stanli fits see, walk-forward prefixes included, and 45 of those fits.
 The 15 are 36-print walk-forward prefixes in five targets: CUSR0000SEHA's

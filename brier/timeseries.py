@@ -621,26 +621,19 @@ def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
-def replay_stanli_records(path: Path, *, legacy_endpoints: bool = False) -> int:
+def replay_stanli_records(path: Path) -> int:
     """Replay the stanli candidates in a candidate or candidate-set JSON file.
 
-    Returns 0 when every stanli candidate passes replay's checks and its
-    rebuild matches the record field for field. It refuses a file that
-    ``json.loads`` can't parse or that repeats a key in an object, a record
-    whose ``modelName`` is not a string, and a record that names a stanli model
-    or carries a posterior predictive block but whose library is not exactly
-    ``stanli``; it skips every other record. ``legacy_endpoints`` rebuilds
-    the candidate's own fit and each walk-forward fit with the endpoint rule
-    of builds before commit 22b08c84. Without it, a mismatch names the option
-    when an interval endpoint of the record sits on the point, and so does a
-    refusal of a non-finite endpoint.
+    Returns 0 when every stanli candidate's rebuild matches its record field for
+    field. It refuses a file that ``json.loads`` can't parse or that repeats a
+    key in an object, a record whose ``modelName`` is not a string, and a record
+    that names a stanli model or carries a posterior predictive block but whose
+    library is not exactly ``stanli``; it skips every other record.
     """
 
     from brier.stan_candidates import (
         CUSTOM_MODEL,
         STAN_PROGRAMS,
-        NonFiniteEndpointError,
-        interval_touches_point,
         replay_mismatches,
     )
 
@@ -654,23 +647,6 @@ def replay_stanli_records(path: Path, *, legacy_endpoints: bool = False) -> int:
         kind = type(entries).__name__
         print(f"REFUSED: candidates in {path} is {kind}, not a list")
         return 1
-
-    def legacy_hint(record: dict[str, Any], refusal: Exception | None = None) -> str:
-        # The option changes only the endpoint rule, so name it only where that
-        # rule can explain the result.
-        if legacy_endpoints:
-            return ""
-        if isinstance(refusal, NonFiniteEndpointError):
-            return (
-                "; only builds before 22b08c84 kept one, as in an unused "
-                "walk-forward p95: replay it with --legacy-endpoints"
-            )
-        if refusal is None and interval_touches_point(record):
-            return (
-                "; an interval endpoint sits on the point, which only builds "
-                "before 22b08c84 wrote: replay it with --legacy-endpoints"
-            )
-        return ""
 
     stanli_models = {*STAN_PROGRAMS, CUSTOM_MODEL}
     records = []
@@ -707,7 +683,7 @@ def replay_stanli_records(path: Path, *, legacy_endpoints: bool = False) -> int:
     for record in records:
         label = record.get("candidateId", "candidate without an id")
         try:
-            mismatched = replay_mismatches(record, legacy_endpoints=legacy_endpoints)
+            mismatched = replay_mismatches(record)
         except KeyError as exc:
             failed += 1
             print(f"{label}: REFUSED: missing field {exc}")
@@ -715,7 +691,7 @@ def replay_stanli_records(path: Path, *, legacy_endpoints: bool = False) -> int:
         except (TypeError, AttributeError, ValueError, ArithmeticError) as exc:
             failed += 1
             reason = exc if isinstance(exc, ValueError) else f"malformed record: {exc}"
-            print(f"{label}: REFUSED: {reason}{legacy_hint(record, exc)}")
+            print(f"{label}: REFUSED: {reason}")
             continue
         except RuntimeError as exc:
             # The builder fails the same way, so no build produced this record.
@@ -723,12 +699,9 @@ def replay_stanli_records(path: Path, *, legacy_endpoints: bool = False) -> int:
             print(f"{label}: REFUSED: the fit failed: {exc}")
             continue
         failed += bool(mismatched)
-        if not mismatched:
-            verdict = "replayed exactly"
-            if legacy_endpoints:
-                verdict += " with the endpoint rule of builds before 22b08c84"
-        else:
-            verdict = f"MISMATCH in {', '.join(mismatched)}{legacy_hint(record)}"
+        verdict = (
+            f"MISMATCH in {', '.join(mismatched)}" if mismatched else "replayed exactly"
+        )
         print(f"{label}: {verdict}")
     return 1 if failed else 0
 
@@ -752,19 +725,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             description="Refit recorded stanli candidates and check what they publish.",
         )
         replayer.add_argument("--replay-stanli", type=Path, required=True)
-        replayer.add_argument(
-            "--legacy-endpoints",
-            action="store_true",
-            help=(
-                "rebuild the candidate's fit and each walk-forward fit with the "
-                "endpoint rule of builds before commit 22b08c84, which could leave "
-                "an interval endpoint on the point or keep a non-finite one"
-            ),
-        )
-        replayed = replayer.parse_args(argv)
-        return replay_stanli_records(
-            replayed.replay_stanli, legacy_endpoints=replayed.legacy_endpoints
-        )
+        return replay_stanli_records(replayer.parse_args(argv).replay_stanli)
 
     parser = argparse.ArgumentParser(
         description="Emit Thesis time-series model candidates with intervals.",
