@@ -111,13 +111,17 @@ Prints are whole multiples of the grid, so the runner compares changes as whole
 numbers of steps, where float error can't make equal changes look different. It
 computes the scale from the prints and again from the whole steps, and uses the
 second if the two differ by more than one part in a billion. That happens when a
-print has very many digits, or when a supplied grid is coarser than the prints.
+print has very many digits, or when a print sits off the grid. The runner rounds
+each print to its nearest step, so for prints off the grid the scale is
+approximate.
 
 In the backtest below, the MAD sets the scale for 51,684 of the 52,350 distinct
 training histories, and the mean absolute deviation sets it for the other 666.
 
-The built-ins fit only `y_std` and the ratio of the grid to the scale, so a
-forecast moves with its history, and rescales with it when the grid rescales too.
+The built-ins fit only `y_std` and the ratio of the grid to the scale. So when the
+prints sit on the grid, a forecast moves with its history, and rescales with it
+when the grid rescales too, up to float error. Off the grid, even a shift by one
+step can change how the prints round, and with it the scale and the forecast.
 The tests check this on a 1/8 grid: rescaling the history and the grid by a power
 of two rescales every unrounded predictive quantile exactly, and shifts of up to
 1,000 move the quantiles to within `1e-9 * (1 + |quantile| + |shift|)`.
@@ -151,18 +155,22 @@ reporting grid. Otherwise `backtestScore` is null.
 
 ### Replay
 
-The sampler seed derives from the candidate id, which covers the target, history
-and program. The same three with the same grid give the same draws. A trace that
-records a candidate's JSON can therefore replay its fit:
+The sampler seed derives from the candidate id. The id covers the target, the
+model or custom program, and the history's length and last period. It doesn't
+cover the history's values, so a revised history can keep its id and seed. The
+same target, history, program and grid give the same draws, so a trace that
+records a candidate's JSON can replay its fit:
 
 ```bash
 uv run --extra stan python scripts/run_time_series_models.py --replay-stanli candidates.json
 ```
 
-Replay takes the target, history, rounding increment, any supplied grid and any
-custom program from the record. It rebuilds the candidate from them, the
-walk-forward score included when the record has one, and compares the two field
-by field as JSON. The builder derives everything else, such as the seed, the
+Replay takes the inputs from the record: the target, history, model, rounding
+increment, creation time, any supplied grid and any custom program. The record
+also says whether to infer the grid and whether to score the history. Replay
+rebuilds the candidate from these and compares the two field by field as JSON. It
+can't tell when an input was edited to another valid one that gives the same
+result, such as a new creation time or a dropped score. The builder derives everything else, such as the seed, the
 standardization, the sampler settings and a built-in's source, so an edit to one
 of those counts as a mismatch. So does a missing field, an extra field or a value
 of another JSON type. The command names the fields that differ and exits 1 on

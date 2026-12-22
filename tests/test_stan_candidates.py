@@ -159,16 +159,24 @@ def test_float_noise_leaves_the_grid_alone(places, units, noise):
 
 
 def exact_scale(prints: list[int]) -> float:
-    """The scale in grid steps, from prints given as whole numbers of steps."""
+    """The scale in grid steps, from prints given as whole numbers of steps.
+
+    Sums stay whole numbers until the last division, so nothing cancels.
+    """
 
     steps = [after - before for before, after in zip(prints, prints[1:])]
-    center = statistics.median(steps)
-    mad = statistics.median(abs(step - center) for step in steps)
-    if mad:
-        return 1.4826 * mad
-    mean = statistics.fmean(steps)
-    spread = statistics.fmean(abs(step - mean) for step in steps)
-    return math.sqrt(math.pi / 2) * spread or abs(steps[0]) or 1.0
+    n, total = len(steps), sum(steps)
+
+    def twice_median(numbers):
+        ordered = sorted(numbers)
+        return ordered[(n - 1) // 2] + ordered[n // 2]
+
+    center = twice_median(steps)
+    four_mads = twice_median(abs(2 * step - center) for step in steps)
+    if four_mads:
+        return 1.4826 * four_mads / 4
+    spread = sum(abs(n * step - total) for step in steps)
+    return math.sqrt(math.pi / 2) * spread / n**2 or abs(steps[0]) or 1.0
 
 
 @settings(max_examples=500, deadline=None)
@@ -193,6 +201,26 @@ def test_the_scale_matches_exact_arithmetic_on_grid_steps(places, start, steps):
 
     assert loc == values[-1]
     assert scale == pytest.approx(exact_scale(prints) * grid, rel=2e-9)
+
+
+@settings(max_examples=500, deadline=None)
+@given(
+    places=st.integers(min_value=0, max_value=6),
+    drift=st.integers(min_value=-(10**14), max_value=10**14),
+    extras=st.lists(st.integers(-2, 2), min_size=2, max_size=9),
+)
+def test_the_scale_survives_huge_and_nearly_equal_changes(places, drift, extras):
+    # The changes' spread is a few steps and their mean up to 1e14, so taking a
+    # float mean from them would lose the spread's digits.
+    prints = [0]
+    for extra in extras:
+        prints.append(prints[-1] + drift + extra)
+    values = [float(f"{number}e-{places}") for number in prints]
+    grid = 10.0**-places
+
+    assert standardization(values, grid)[1] == pytest.approx(
+        exact_scale(prints) * grid, rel=2e-9
+    )
 
 
 @settings(max_examples=500, deadline=None)
@@ -249,6 +277,10 @@ def test_shifts_keep_the_scale_and_rescaling_rescales_it(prints, shift, power):
         ([9e12 + 0.03, 9e12 + 0.05, 9e12 + 0.08], 0.01, 0.007413),
         ([4.0, 4.25, 4.5], 0.5, 0.37065),
         ([1e11, 1e11 + 0.5, 1e11 + 1], None, 0.7413),
+        # The changes are A, A and A + 1, whose mean absolute deviation is 4/9.
+        ([0.0, 3e14, 6e14, 9e14 + 1], 1.0, math.sqrt(math.pi / 2) * 4 / 9),
+        ([-9e14, -3e14, 3e14, 9e14 + 1], 1.0, math.sqrt(math.pi / 2) * 4 / 9),
+        ([0.0, 3e12, 6e12, 9e12 + 0.01], 0.01, math.sqrt(math.pi / 2) * 0.04 / 9),
     ],
     ids=[
         "mad",
@@ -260,6 +292,9 @@ def test_shifts_keep_the_scale_and_rescaling_rescales_it(prints, shift, power):
         "cents-on-trillions",
         "off-a-supplied-grid",
         "off-the-inferred-grid",
+        "huge-drift",
+        "huge-drift-across-zero",
+        "huge-drift-in-cents",
     ],
 )
 def test_each_rule_sets_the_scale(values, grid, scale):

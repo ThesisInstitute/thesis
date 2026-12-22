@@ -32,6 +32,7 @@ import json
 import math
 import re
 from decimal import Decimal
+from fractions import Fraction
 from statistics import median
 from typing import Any, Sequence
 
@@ -195,10 +196,10 @@ def standardization(values: Sequence[float], grid: float) -> tuple[float, float]
     history.
 
     Prints are whole multiples of the grid, so the changes are whole numbers of
-    grid steps and the scale has an exact value in steps. Subtracting the prints
-    as floats gives the same value to about nine digits on ordinary series, and
-    that result is returned. Where float error or a print off the grid makes the
-    two disagree, the exact one is.
+    grid steps and fractions give the scale in steps without float error.
+    Subtracting the prints as floats gives the same value to about nine digits on
+    ordinary series, and that result is returned. Where float error or a print
+    off the grid makes the two disagree, the one from whole steps is.
     """
 
     if not (math.isfinite(grid) and grid > 0):
@@ -209,10 +210,10 @@ def standardization(values: Sequence[float], grid: float) -> tuple[float, float]
             "from zero; pass a coarser grid"
         )
     prints = [round(value / grid) for value in values]
-    steps = [after - before for before, after in zip(prints, prints[1:])]
+    steps = [Fraction(after - before) for before, after in zip(prints, prints[1:])]
     changes = [after - before for before, after in zip(values, values[1:])]
 
-    def spread(amounts: Sequence[float]) -> float:
+    def spread(amounts: Sequence[Any]) -> Any:
         """The scale of the changes, in the unit ``amounts`` states them in."""
 
         if median_absolute_deviation(steps) > 0:
@@ -230,7 +231,7 @@ def standardization(values: Sequence[float], grid: float) -> tuple[float, float]
     return float(values[-1]), scale if math.isclose(scale, exact) else exact
 
 
-def median_absolute_deviation(values: Sequence[float]) -> float:
+def median_absolute_deviation(values: Sequence[Any]) -> Any:
     center = median(values)
     return median(abs(value - center) for value in values)
 
@@ -615,10 +616,11 @@ def sample_next(
 def replay_stanli_candidate(record: dict[str, Any]) -> dict[str, Any]:
     """Rebuild a stanli candidate from the inputs its own JSON records.
 
-    The inputs are the target, history, rounding increment, any grid the caller
-    supplied and any custom program. The builder derives everything else, the
-    id, seed, standardization, sampler settings and built-in program included,
-    so an edit to one of those shows up in :func:`replay_mismatches`.
+    The inputs are the target, history, model, rounding increment, creation time,
+    any grid the caller supplied, any custom program, and whether the record has
+    a walk-forward score. The builder derives everything else, the id, seed,
+    standardization, sampler settings and built-in program included, so an edit
+    to one of those shows up in :func:`replay_mismatches`.
     """
 
     block = record["posteriorPredictive"]
