@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "thesis_sba_pdf_fetch_event_v1",
+  "attemptedAt": "2026-12-23T19:31:28Z",
+  "outcome": "failed",
+  "landing": {
+    "requestedUrl": "https://www.sba.gov/document/report-small-business-administration-loan-program-performance",
+    "redirects": [
+      {
+        "sourceUrl": "https://www.sba.gov/document/report-small-business-administration-loan-program-performance",
+        "status": 301,
+        "location": "https://www.sba.gov/document/report-small-business-administration-loan-program-performance/",
+        "targetUrl": "https://www.sba.gov/document/report-small-business-administration-loan-program-performance/",
+        "headers": {
+          "Content-Type": "text/html; charset=UTF-8",
+          "Content-Length": "0",
+          "Date": "Wed, 23 Dec 2026 19:31:29 GMT",
+          "Location": "https://www.sba.gov/document/report-small-business-administration-loan-program-performance/"
+        }
+      }
+    ],
+    "finalUrl": "https://www.sba.gov/document/report-small-business-administration-loan-program-performance/",
+    "status": 200,
+    "contentType": "text/html; charset=UTF-8",
+    "headers": {
+      "Content-Type": "text/html; charset=UTF-8",
+      "Date": "Wed, 23 Dec 2026 19:31:30 GMT"
+    },
+    "outcome": "success",
+    "bodySha256": "7f4c096e46a545bb27d203409554840420a8213162ab51ee2445662adafff7c0",
+    "bodyBytes": 155103,
+    "error": null
+  },
+  "asset": null,
+  "failure": {
+    "stage": "landing validation",
+    "reason": "SBA CAPTURE FAILED (refusing): landing page must link exactly one recognized bundle, found 0"
+  }
+}
