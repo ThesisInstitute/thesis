@@ -436,11 +436,15 @@ The resolver writes base units (`scripts/resolve_pending.py`):
   reached Thesis rebuild to the byte: the next dispatch, or the next daily run
   with pending work, rebuilds them first (`restored`), and the workflow
   publishes them. If a records, ledger or custody fault stops a daily run's
-  rebuild, the rebuild removes any directory it wrote, and the run prints
-  `RESTORE REFUSED`, resolves the rest and exits 3; the run's issue names the
-  fault. GitHub keeps one waiting run per concurrency group, so dispatch
-  a restatement only when no other run of the workflow is waiting. A
-  restatement resolves nothing, so it leaves the status page alone.
+  rebuild, the rebuild tries to remove every run directory it made, and the
+  run prints `RESTORE REFUSED` and resolves the rest; it exits 3 unless
+  something later stops it, and the run's issue names the fault. Two things
+  stop the run at once instead. A run directory the rebuild cannot confirm it
+  removed raises `RestoreCleanupError`, so that no part of a run is
+  published. A current scaled row stops it at `refuse_a_scaled_ledger`.
+  GitHub keeps one waiting run per concurrency group, so dispatch a
+  restatement only when no other run of the workflow is waiting.
+  A restatement resolves nothing, so it leaves the status page alone.
 - `scripts/generate_ledger_restatement_fixture.py` runs the writer and the
   port over real Chronicle rows, and
   `site/src/__tests__/ledger-restatement-fixture.test.ts` holds the site's
