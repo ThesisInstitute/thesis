@@ -2372,11 +2372,22 @@ def bea_archive_content_length(headers: http.client.HTTPMessage) -> int | None:
 def _bea_archive_request_key(address: str) -> str:
     """The resource an absolute URL asks for, to compare redirect targets.
 
-    Scheme and host case, a default port, an empty path, userinfo and the
-    fragment don't change it. An empty query (`/x?`) counts as none, which
-    matches the URLs urllib passes to redirect_request.
+    URLs that RFC 3986 normalization makes equal (sections 6.2.2 and 6.2.3)
+    share a key: scheme, host and escape case, a needless escape (`%53` for
+    `S`), dot segments, a default port and an empty path don't change it. Nor
+    do userinfo and the fragment. An escaped reserved character stays escaped,
+    because `%2F` and `/` can name different resources. An empty query (`/x?`)
+    counts as none, which matches the URLs urllib passes to redirect_request.
     """
 
+    def normalize(escape: re.Match[str]) -> str:
+        char = chr(int(escape[1], 16))
+        return char if re.fullmatch(r"[A-Za-z0-9._~-]", char) else escape[0].upper()
+
+    # Neither step adds or removes a delimiter, so both are safe on a whole URL.
+    # quote escapes what a URL can't hold raw, like the index query's backslashes.
+    address = re.sub(r"%([0-9A-Fa-f]{2})", normalize, address)
+    address = quote(address, safe="%:/?#[]@!$&'()*+,;=")
     try:
         parts = urllib.parse.urlsplit(address)
         port = parts.port
@@ -2388,7 +2399,17 @@ def _bea_archive_request_key(address: str) -> str:
         host = f"[{host}]"
     if port is not None and port != {"http": 80, "https": 443}.get(scheme):
         host = f"{host}:{port}"
-    return urllib.parse.urlunsplit((scheme, host, parts.path or "/", parts.query, ""))
+    # Remove dot segments, as in RFC 3986 section 5.2.4.
+    segments: list[str] = []
+    for segment in parts.path.split("/")[1:]:
+        if segment == "..":
+            del segments[-1:]
+        elif segment != ".":
+            segments.append(segment)
+    if parts.path.endswith(("/.", "/..")):
+        segments.append("")
+    path = "/" + "/".join(segments)
+    return urllib.parse.urlunsplit((scheme, host, path, parts.query, ""))
 
 
 def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:

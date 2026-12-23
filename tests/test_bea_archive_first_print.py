@@ -30,6 +30,7 @@ import json
 import pathlib
 import re
 import socket
+import string
 import sys
 import threading
 import urllib.error
@@ -1522,6 +1523,34 @@ def test_redirect_whitespace_is_trimmed_in_the_field_urllib_reads(
 
 
 @pytest.mark.parametrize(
+    ("resource", "text", "respelled"),
+    [
+        ("INDEX", "%2F", "%2f"),
+        ("WORKBOOK", "Section5all", "%53ection5all"),
+        ("INDEX", "%5C", "\\"),
+        ("WORKBOOK", "/files/", "/x/%2e%2E/files/"),
+    ],
+    ids=["escape-case", "escaped-letter", "raw-backslash", "escaped-dot-segments"],
+)
+def test_redirect_to_a_requested_url_spelled_differently_defers_at_once(
+    monkeypatch: pytest.MonkeyPatch, resource: str, text: str, respelled: str
+) -> None:
+    paths: list[str] = []
+
+    def location(path: str) -> str:
+        paths.append(path)
+        return path.replace(text, respelled)
+
+    result = _loopback_first_print(
+        monkeypatch, resource, status=302, body=b"", location=location
+    )
+    _assert_fetch_failed(
+        result, resource, "HTTPException: archive redirect leads back to a URL"
+    )
+    assert len(paths) == 1 and text in paths[0]
+
+
+@pytest.mark.parametrize(
     ("resource", "status", "header", "destination", "fragment"),
     [
         ("INDEX", 302, "Location", "https://localhost/", "not in adapter allowlist"),
@@ -1936,6 +1965,15 @@ def test_the_append_gate_accepts_both_archive_rows(
         ("https://apps.bea.gov/x#part", "https://apps.bea.gov/x"),
         ("https://user@apps.bea.gov/x", "https://apps.bea.gov/x"),
         ("https://[::1]:443/x", "https://[::1]/x"),
+        ("https://apps.bea.gov/x?p=%2fa%5cb", "https://apps.bea.gov/x?p=%2Fa%5Cb"),
+        ("https://apps.bea.gov/%53%5f5%2exlsx", "https://apps.bea.gov/S_5.xlsx"),
+        ("https://%41pps%2Ebea.gov/x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/x?p=a\\b", "https://apps.bea.gov/x?p=a%5Cb"),
+        ("https://apps.bea.gov/a/./b/../x", "https://apps.bea.gov/a/x"),
+        ("https://apps.bea.gov/a/%2e%2E/x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/../x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/a/x/..", "https://apps.bea.gov/a/"),
+        ("https://apps.bea.gov/a/.", "https://apps.bea.gov/a/"),
     ],
 )
 def test_archive_request_key_ignores_what_picks_no_resource(
@@ -1954,6 +1992,11 @@ def test_archive_request_key_ignores_what_picks_no_resource(
         ("https://apps.bea.gov/X", "https://apps.bea.gov/x"),
         ("https://apps.bea.gov/x?a=1", "https://apps.bea.gov/x?a=2"),
         ("https://www.bea.gov/x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/a%2Fb", "https://apps.bea.gov/a/b"),
+        ("https://apps.bea.gov/%2541", "https://apps.bea.gov/A"),
+        ("https://apps.bea.gov//x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/a/", "https://apps.bea.gov/a"),
+        ("https://apps.bea.gov/x?p=/a/../b", "https://apps.bea.gov/x?p=/b"),
     ],
 )
 def test_archive_request_key_keeps_what_picks_the_resource(
@@ -1961,3 +2004,19 @@ def test_archive_request_key_keeps_what_picks_the_resource(
 ) -> None:
     key = resolve_pending._bea_archive_request_key
     assert key(first) != key(second)
+
+
+def test_archive_request_key_unescapes_only_unreserved_characters() -> None:
+    # The character sets are RFC 3986 sections 2.2 and 2.3.
+    def escape(text: str) -> str:
+        return "".join(f"%{ord(char):02x}" for char in text)
+
+    key = resolve_pending._bea_archive_request_key
+    url = "https://apps.bea.gov/x?p="
+    unreserved = string.ascii_letters + string.digits + "-._~"
+    reserved = ":/?#[]@!$&'()*+,;="
+    assert key(url + escape(unreserved)) == url + unreserved
+    kept = escape(reserved + "%")
+    assert key(url + kept) == url + kept.upper()
+    raw = reserved.replace("#", "")  # A raw # starts the fragment.
+    assert key(url + raw) == url + raw
