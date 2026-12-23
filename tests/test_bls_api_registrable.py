@@ -2007,6 +2007,83 @@ def test_a_fault_in_a_later_run_leaves_no_earlier_run(
     assert left == {sibling, *kept}
 
 
+def _stuck_rmtree(monkeypatch: pytest.MonkeyPatch, stuck: pathlib.Path) -> None:
+    """Leave ``stuck`` in place on rmtree, as a file system refusing it would."""
+    rmtree = shutil.rmtree
+
+    def leave_it(path: object, *args: object, **kwargs: object) -> None:
+        if pathlib.Path(str(path)) == stuck:
+            return None
+        return rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(resolve_pending.shutil, "rmtree", leave_it)
+
+
+def test_a_rebuild_that_cannot_clean_up_stops_instead_of_refusing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    monkeypatch.setattr(resolve_pending, "ROOT", tmp_path)
+    first_line, first = _restated_record("bls.ok-1", "2026-11-04T00:00:00Z")
+    second_line, second = _restated_record("bls.ok-2", "2026-11-05T00:00:00Z")
+    first_run = resolve_pending.resolution_run_dir(first["retrievedAt"])
+    second_run = resolve_pending.resolution_run_dir(second["retrievedAt"])
+    finalize = resolve_pending.finalize_resolution_manifest
+
+    def refuse_the_second(run_dir: pathlib.Path, manifest: dict) -> dict:
+        if run_dir == second_run:
+            raise CustodyError("refused")
+        return finalize(run_dir, manifest)
+
+    monkeypatch.setattr(
+        resolve_pending, "finalize_resolution_manifest", refuse_the_second
+    )
+    _stuck_rmtree(monkeypatch, first_run)
+    with pytest.raises(
+        resolve_pending.RestoreCleanupError, match="could not remove"
+    ) as raised:
+        resolve_pending.restore_restatement_runs(
+            [first_line, json.dumps(first), second_line, json.dumps(second)],
+            ledger_repo="o/r",
+            ledger_branch="b",
+        )
+    # Not a refusal, which the daily path would report and publish past.
+    assert not isinstance(
+        raised.value, (resolve_pending.ledger_units.LedgerUnitError, CustodyError)
+    )
+    assert isinstance(raised.value.__cause__, CustodyError)
+    assert first_run.relative_to(tmp_path).as_posix() in str(raised.value)
+    # The run it could remove is gone; only the stuck one names itself.
+    assert not second_run.exists()
+    assert second_run.relative_to(tmp_path).as_posix() not in str(raised.value)
+
+
+def test_a_daily_run_whose_rebuild_cannot_clean_up_stops(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: pathlib.Path,
+) -> None:
+    monkeypatch.setattr(resolve_pending, "ROOT", tmp_path)
+    june, restated = _restated_june_rows()
+    run_dir = resolve_pending.resolution_run_dir(restated["retrievedAt"])
+
+    def refuse(_run_dir: pathlib.Path, _manifest: dict) -> dict:
+        raise CustodyError("refused")
+
+    monkeypatch.setattr(resolve_pending, "finalize_resolution_manifest", refuse)
+    _stuck_rmtree(monkeypatch, run_dir)
+    with pytest.raises(resolve_pending.RestoreCleanupError):
+        _append_through_main(
+            monkeypatch,
+            capsys,
+            tmp_path,
+            f"{json.dumps(june)}\n{json.dumps(restated)}\n",
+            exit_code=resolve_pending.EXIT_REFUSED_ROWS,
+        )
+    # It stops before the refusal line the workflow publishes past.
+    assert resolve_pending.RESTORE_REFUSED not in capsys.readouterr().out
+    assert run_dir.exists()
+
+
 def test_a_dry_run_refuses_an_archive_a_rebuild_would_refuse(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:

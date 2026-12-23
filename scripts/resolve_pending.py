@@ -18245,6 +18245,14 @@ _RUN_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z
 _NAME_MAX = 255
 
 
+class RestoreCleanupError(RuntimeError):
+    """A failed rebuild left a run directory it could not remove.
+
+    Not a refusal: the daily path catches only LedgerUnitError and
+    CustodyError, so this stops the run before anything is published.
+    """
+
+
 def _archive_part_fault(field: str, value: object) -> str | None:
     """Why a restatement's archive could not be named after this, or None.
 
@@ -18327,8 +18335,9 @@ def restore_restatement_runs(
     row's exact line, gzipped with mtime 0, and its manifest is a function of
     its rows, so the run rebuilds to the byte. Before it writes anything, it
     refuses a restatement with a field the rebuild could not use, a run
-    directory that exists in part, and an archive that would differ from the
-    one its row names. A fault while it writes removes every run it wrote.
+    directory that exists in part, and a missing archive that would rebuild
+    differently from the one its row names. A fault while it writes removes
+    every run it wrote, and raises RestoreCleanupError if it cannot.
     Returns the run directories it rebuilt, or would rebuild.
     """
 
@@ -18411,10 +18420,23 @@ def restore_restatement_runs(
                         ledger_branch=ledger_branch,
                     ),
                 )
-        except BaseException:
+        except BaseException as exc:
             # None of these existed before this call.
             for run_dir in missing:
                 shutil.rmtree(run_dir, ignore_errors=True)
+            # A daily run reports a refusal and exits EXIT_REFUSED_ROWS, and the
+            # workflow then publishes every dated resolution directory, so a
+            # run this call could not remove would go out in part.
+            left = [run_dir for run_dir in missing if run_dir.exists()]
+            if left:
+                raise RestoreCleanupError(
+                    "could not remove "
+                    + ", ".join(
+                        run_dir.relative_to(ROOT).as_posix() for run_dir in left
+                    )
+                    + f" after the rebuild failed ({exc}); stopping so no part "
+                    "of a run is published"
+                ) from exc
             raise
     return list(missing)
 
@@ -19236,10 +19258,11 @@ def _main() -> int:
     # none exits above, before reading the ledger. The run reports a fault the
     # rebuild names, resolves the rest, and exits EXIT_REFUSED_ROWS, so the
     # workflow publishes what it appended and then fails the job. The rebuild
-    # leaves no run it wrote behind a fault, so the next run starts clean. A
-    # fault that leaves a scaled row current still stops the run, at the guard
-    # below, and so does anything else (a full disk, a bug, a ledger line the
-    # run cannot read at all).
+    # removes every run it wrote before it raises, so nothing it wrote goes out
+    # with the refusal; a run it cannot remove raises RestoreCleanupError, which
+    # stops this run. A current scaled row still stops the run, at the guard
+    # below, whether or not the rebuild refused, and so does anything else (a
+    # full disk, a bug, a ledger line the run cannot read at all).
     restore_refusals: list[str] = []
     try:
         report_restored_runs(ledger_lines, args)
