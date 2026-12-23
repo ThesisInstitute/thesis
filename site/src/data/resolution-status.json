@@ -1,11 +1,11 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-14",
+  "asOf": "2026-12-22",
   "run": {
     "logAvailable": true,
-    "completed": false,
+    "completed": true,
     "loopCompleted": true,
-    "error": "LedgerProposalError  freetsa timestamp request failed  HTTP Error 500  Internal Server Error"
+    "error": ""
   },
   "targets": {
     "ons.labour.claimant_count.2026_06.first_print": {
@@ -694,22 +694,6 @@
       "code": "NO_ROUTE_GENERIC_URL",
       "reason": "The resolver has no route for this target's reference. The target was registered with a generic source link rather than a resolver binding."
     },
-    "bea.private_nonresidential_fixed_investment.2026_q3.first_print": {
-      "forecastSlug": "us-private-nonresidential-fixed-investment-q3-2026",
-      "resolutionDate": "2026-10-29",
-      "state": "refused",
-      "code": "FIRST_PRINT_WINDOW_MISSED",
-      "reason": "The resolver refused this target at its first-print check.",
-      "detail": "registered release day was 2026-10-29"
-    },
-    "bea.research_and_development_fixed_investment.2026_q3.first_print": {
-      "forecastSlug": "us-private-research-development-fixed-investment-q3-2026",
-      "resolutionDate": "2026-10-29",
-      "state": "refused",
-      "code": "FIRST_PRINT_WINDOW_MISSED",
-      "reason": "The resolver refused this target at its first-print check.",
-      "detail": "registered release day was 2026-10-29"
-    },
     "us.bea.core_pce.mom_sa.2026-09": {
       "forecastSlug": "us-core-pce-mom-september-2026",
       "resolutionDate": "2026-10-29",
@@ -804,62 +788,6 @@
       "code": "FIRST_PRINT_WINDOW_MISSED",
       "reason": "The resolver refused this target at its first-print check."
     },
-    "bls.ces.nonfarm_payrolls.change.2026_11.first_print": {
-      "forecastSlug": "nonfarm-payrolls-november-2026",
-      "resolutionDate": "2026-12-04",
-      "state": "resolved_this_run",
-      "code": "RESOLVED_BUT_RUN_FAILED",
-      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
-    },
-    "bls.cps.employed_people_by_occupation.business_financial_operations.2026_11.first_print": {
-      "forecastSlug": "cps-business-financial-employment-november-2026",
-      "resolutionDate": "2026-12-04",
-      "state": "resolved_this_run",
-      "code": "RESOLVED_BUT_RUN_FAILED",
-      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
-    },
-    "bls.cps.employed_people_by_occupation.computer_mathematical.2026_11.first_print": {
-      "forecastSlug": "cps-computer-math-employment-november-2026",
-      "resolutionDate": "2026-12-04",
-      "state": "resolved_this_run",
-      "code": "RESOLVED_BUT_RUN_FAILED",
-      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
-    },
-    "bls.cps.employed_people_by_occupation.healthcare_support.2026_11.first_print": {
-      "forecastSlug": "cps-healthcare-support-employment-november-2026",
-      "resolutionDate": "2026-12-04",
-      "state": "resolved_this_run",
-      "code": "RESOLVED_BUT_RUN_FAILED",
-      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
-    },
-    "bls.cps.employed_people_by_occupation.office_administrative_support.2026_11.first_print": {
-      "forecastSlug": "cps-office-admin-employment-november-2026",
-      "resolutionDate": "2026-12-04",
-      "state": "resolved_this_run",
-      "code": "RESOLVED_BUT_RUN_FAILED",
-      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
-    },
-    "bls.cps.employed_people_by_occupation.production.2026_11.first_print": {
-      "forecastSlug": "cps-production-employment-november-2026",
-      "resolutionDate": "2026-12-04",
-      "state": "resolved_this_run",
-      "code": "RESOLVED_BUT_RUN_FAILED",
-      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
-    },
-    "bls.cps.employed_people_by_occupation.transportation_material_moving.2026_11.first_print": {
-      "forecastSlug": "cps-transport-material-moving-employment-november-2026",
-      "resolutionDate": "2026-12-04",
-      "state": "resolved_this_run",
-      "code": "RESOLVED_BUT_RUN_FAILED",
-      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
-    },
-    "bls.cps.unemployment_rate.2026_11.first_print": {
-      "forecastSlug": "unemployment-rate-november-2026",
-      "resolutionDate": "2026-12-04",
-      "state": "resolved_this_run",
-      "code": "RESOLVED_BUT_RUN_FAILED",
-      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
-    },
     "usda.fns.snap.persons.july_2026": {
       "forecastSlug": "snap-participation-july-2026",
       "resolutionDate": "2026-12-07",
@@ -868,21 +796,14 @@
       "reason": "The resolver has no route for this target's reference. The target was registered with a generic source link rather than a resolver binding.",
       "registration": "series fns.snap.total_persons"
     },
-    "bls.cpi.u.core_mom.2026_11.first_print": {
-      "forecastSlug": "us-core-cpi-mom-november-2026",
-      "resolutionDate": "2026-12-10",
-      "state": "resolved_this_run",
-      "code": "RESOLVED_BUT_RUN_FAILED",
-      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
-    },
-    "bls.cpi.u.headline_mom.2026_11.first_print": {
-      "forecastSlug": "us-cpi-u-mom-november-2026",
-      "resolutionDate": "2026-12-10",
-      "state": "resolved_this_run",
-      "code": "RESOLVED_BUT_RUN_FAILED",
-      "reason": "The resolver read the official figure on its last run, but the run failed, and its log does not show the figure recorded in the ledger."
+    "statcan.cpi.allitems.yoy.2026_11.first_print": {
+      "forecastSlug": "canada-cpi-annual-rate-november-2026",
+      "resolutionDate": "2026-12-14",
+      "state": "refused",
+      "code": "FIRST_PRINT_WINDOW_MISSED",
+      "reason": "The resolver refused this target at its first-print check."
     }
   },
-  "generatedAtUtc": "2026-12-14T04:40:19Z",
-  "workflowRun": "49213360841"
+  "generatedAtUtc": "2026-12-22T20:03:53Z",
+  "workflowRun": "51156046957"
 }

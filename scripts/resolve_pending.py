@@ -10132,6 +10132,8 @@ def _refuse_restore(exc: Exception, refusals: list[str]) -> None:
     """
 
     fault = " ".join(str(exc).splitlines())
+    # print cannot encode a lone surrogate, and the fault may quote a row's.
+    fault = fault.encode("utf-8", "backslashreplace").decode("utf-8")
     print(f"{RESTORE_REFUSED} {fault}")
     refusals.append(fault)
 
@@ -15957,7 +15959,10 @@ def _catalog_curation_probe(
 
 def _jsonl_objects(payload: bytes) -> list[dict[str, Any]]:
     rows = []
-    for line in payload.decode("utf-8", "replace").splitlines():
+    # On "\n" alone, as the daily path, receipt's gate and the site split the
+    # ledger: splitlines() also breaks on U+2028 inside a JSON string, and the
+    # halves would be dropped below as unparsable.
+    for line in payload.decode("utf-8", "replace").split("\n"):
         if not line.strip():
             continue
         try:
@@ -18184,13 +18189,30 @@ def restatement_row(
         )
     prior_id = effective_assertion_id(prior)
     vintage = str(prior.get("sourceVintage") or prior["observed_at"])
+    # restore_restatement_runs refuses a run it could not rebuild, so the
+    # writer refuses to write one.
+    fault = _restatement_field_fault(
+        {**prior, "sourceVintage": vintage, "ledgerRepoSha": ledger_repo_sha},
+        {"supersedes": prior_id},
+    )
+    if fault:
+        raise ledger_units.LedgerUnitError(
+            f"{prior.get('source_record_id')!r} has {fault}"
+        )
     archive, compressed = response_archive_reference(
         run_dir,
-        series_id=str(prior["source_record_id"]),
+        series_id=prior["source_record_id"],
         vintage=vintage,
         raw=prior_line.encode("utf-8"),
         extension="json",
     )
+    name = pathlib.PurePosixPath(archive["path"]).name
+    fault = _file_name_fault(name)
+    if fault:
+        raise ledger_units.LedgerUnitError(
+            f"{prior['source_record_id']!r} would archive as {name!r}, a name "
+            f"that {fault}"
+        )
     row = copy.deepcopy(prior)
     row["value"] = ledger_units.to_base(prior["value"], unit)
     row["measure"]["unit"] = base
@@ -18281,6 +18303,89 @@ def restatement_manifest(
 # restatement's run directory may come from.
 _RUN_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
+# The most bytes one file name may hold on Linux (NAME_MAX), where the
+# workflow runs.
+_NAME_MAX = 255
+
+
+class RestoreCleanupError(RuntimeError):
+    """A failed rebuild left a run directory it could not remove.
+
+    Not a refusal: the daily path catches only LedgerUnitError and
+    CustodyError, so this stops the run before anything is published.
+    """
+
+
+def _archive_part_fault(field: str, value: object) -> str | None:
+    """Why a restatement's archive could not be named after this, or None.
+
+    The archive takes its name from the row's source_record_id and
+    sourceVintage, inside its run's responses directory. A part that is not
+    text names nothing, and a "/" would put the archive in another directory:
+    a leading one in the record id, outside the repository.
+    """
+
+    if not isinstance(value, str):
+        return f"{field} {value!r}, which is not text"
+    if "/" in value:
+        return (
+            f"{field} {value!r}, whose '/' would put its archive in another directory"
+        )
+    return None
+
+
+def _manifest_text_fault(field: str, value: object) -> str | None:
+    """Why a restatement's manifest could not hold this value, or None."""
+
+    if not isinstance(value, str):
+        return f"{field} {value!r}, which is not text"
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return f"{field} {value!r}, which is not valid UTF-8"
+    return None
+
+
+def _restatement_field_fault(
+    row: Mapping[str, Any], version: Mapping[str, Any]
+) -> str | None:
+    """Why the rebuild could not use this restatement's fields, or None.
+
+    It names the archive after the first two and writes all of them into the
+    run's manifest, where a target hash may be null and the others may not.
+    """
+
+    target_hash = row.get("targetContentHash")
+    return (
+        _archive_part_fault("source_record_id", row.get("source_record_id"))
+        or _archive_part_fault("sourceVintage", row.get("sourceVintage"))
+        or _manifest_text_fault("ledgerRepoSha", row.get("ledgerRepoSha"))
+        or _manifest_text_fault(
+            "assertionVersion.supersedes", version.get("supersedes")
+        )
+        or (
+            None
+            if target_hash is None
+            else _manifest_text_fault("targetContentHash", target_hash)
+        )
+    )
+
+
+def _file_name_fault(name: str) -> str | None:
+    """Why an archive cannot take this file name, or None."""
+
+    if name == "..":
+        return "means a directory"
+    if "\x00" in name:
+        return "holds a NUL byte"
+    try:
+        size = len(name.encode("utf-8"))
+    except UnicodeEncodeError:
+        return "is not valid UTF-8"
+    if size > _NAME_MAX:
+        return f"runs to {size} bytes, past the {_NAME_MAX} one file name may hold"
+    return None
+
 
 def restore_restatement_runs(
     lines: list[str], *, ledger_repo: str, ledger_branch: str, write: bool = True
@@ -18291,9 +18396,13 @@ def restore_restatement_runs(
     commit, so a run that merged into Chronicle and then failed would leave
     rows naming archives no record holds. A restatement's archive is its
     row's exact line, gzipped with mtime 0, and its manifest is a function of
-    its rows, so the run rebuilds to the byte. Refuses an archive that would
-    differ from the one its row names, and a run directory that exists in
-    part. Returns the run directories it rebuilt, or would rebuild.
+    its rows, so the run rebuilds to the byte. Before it writes anything, it
+    refuses a restatement with a field the rebuild could not use, a run
+    directory that exists in part, and a missing archive that would rebuild
+    differently from the one its row names. A fault while it writes removes
+    every run directory it made, and raises RestoreCleanupError if it cannot
+    confirm that one is gone.
+    Returns the run directories it rebuilt, or would rebuild.
     """
 
     rows = [json.loads(line) for line in lines]
@@ -18313,6 +18422,9 @@ def restore_restatement_runs(
                     f"line {index + 1} has retrievedAt {retrieved_at!r}, which "
                     "names no run directory"
                 )
+            fault = _restatement_field_fault(row, version)
+            if fault:
+                raise ledger_units.LedgerUnitError(f"line {index + 1} has {fault}")
             run_dir = resolution_run_dir(retrieved_at)
             path = ROOT / str(_json_object(row.get("responseArchive")).get("path"))
             if path.parent != run_dir / "responses":
@@ -18321,14 +18433,22 @@ def restore_restatement_runs(
                     f"{_json_object(row.get('responseArchive')).get('path')!r} "
                     f"outside its run, {run_dir.relative_to(ROOT).as_posix()}"
                 )
+            # Checked before the file system sees the name: depending on the
+            # Python version, exists() raises on a name it refuses.
+            fault = _file_name_fault(path.name)
+            if fault:
+                raise ledger_units.LedgerUnitError(
+                    f"line {index + 1} archives {path.name!r}, a name that {fault}"
+                )
             if not path.exists():
-                prior = line_of_id.get(str(version.get("supersedes")))
+                prior = line_of_id.get(version["supersedes"])
                 if prior is None:
                     raise ledger_units.LedgerUnitError(
                         f"line {index + 1} restates a row no earlier line holds"
                     )
                 missing.setdefault(run_dir, []).append((row, lines[prior]))
         line_of_id[effective_assertion_id(row)] = index
+    archives: list[tuple[pathlib.Path, bytes]] = []
     for run_dir, members in missing.items():
         if run_dir.exists():
             raise ledger_units.LedgerUnitError(
@@ -18336,46 +18456,78 @@ def restore_restatement_runs(
                 "restatement archive(s); refusing to rebuild a run directory "
                 "in part"
             )
-        if not write:
-            continue
-        try:
-            for row, prior_line in members:
-                record_id = row.get("source_record_id")
-                try:
-                    reference, compressed = response_archive_reference(
-                        run_dir,
-                        series_id=str(record_id),
-                        vintage=str(row.get("sourceVintage")),
-                        raw=prior_line.encode("utf-8"),
-                        extension="json",
-                    )
-                except ValueError as exc:
-                    # An absolute id resets the path's join, so the archive
-                    # would sit outside the repository.
-                    raise ledger_units.LedgerUnitError(
-                        f"the archive of {record_id!r} would sit outside the "
-                        "repository"
-                    ) from exc
-                if reference != row["responseArchive"]:
-                    raise ledger_units.LedgerUnitError(
-                        f"the rebuilt archive of {record_id} is {reference}, "
-                        f"not the {row['responseArchive']} its row names"
-                    )
-                path = ROOT / reference["path"]
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(compressed)
-            finalize_resolution_manifest(
+        for row, prior_line in members:
+            reference, compressed = response_archive_reference(
                 run_dir,
-                restatement_manifest(
-                    [row for row, _ in members],
-                    ledger_repo=ledger_repo,
-                    ledger_branch=ledger_branch,
-                ),
+                series_id=row["source_record_id"],
+                vintage=row["sourceVintage"],
+                raw=prior_line.encode("utf-8"),
+                extension="json",
             )
-        except BaseException:
-            shutil.rmtree(run_dir, ignore_errors=True)
+            if reference != row["responseArchive"]:
+                raise ledger_units.LedgerUnitError(
+                    f"the rebuilt archive of {row['source_record_id']!r} is "
+                    f"{reference}, not the {row['responseArchive']} its row names"
+                )
+            archives.append((ROOT / reference["path"], compressed))
+    if write:
+        created: list[pathlib.Path] = []
+        try:
+            for run_dir in missing:
+                run_dir.parent.mkdir(parents=True, exist_ok=True)
+                # Made exclusively: a run directory that appeared after the
+                # check above is another writer's, to neither fill nor remove.
+                run_dir.mkdir()
+                created.append(run_dir)
+            for path, compressed in archives:
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(compressed)
+            for run_dir, members in missing.items():
+                finalize_resolution_manifest(
+                    run_dir,
+                    restatement_manifest(
+                        [row for row, _ in members],
+                        ledger_repo=ledger_repo,
+                        ledger_branch=ledger_branch,
+                    ),
+                )
+        except BaseException as exc:
+            for run_dir in created:
+                shutil.rmtree(run_dir, ignore_errors=True)
+            # A daily run reports a refusal and exits EXIT_REFUSED_ROWS, and the
+            # workflow then publishes every dated resolution directory, so a
+            # run this call could not remove would go out in part.
+            left = [run_dir for run_dir in created if _left_behind(run_dir)]
+            if left:
+                # The failure is chained, not quoted: its text can span lines,
+                # and the alert reads the traceback's last line.
+                raise RestoreCleanupError(
+                    "could not remove "
+                    + ", ".join(
+                        run_dir.relative_to(ROOT).as_posix() for run_dir in left
+                    )
+                    + f" after the rebuild failed ({type(exc).__name__}); "
+                    "stopping so no part of a run is published"
+                ) from exc
             raise
     return list(missing)
+
+
+def _left_behind(path: pathlib.Path) -> bool:
+    """Whether a directory the rollback removed may still be there.
+
+    Only a confirmed absence counts as removed. From Python 3.14,
+    ``Path.exists()`` returns False on any OSError, so a directory the file
+    system could not report on would pass as gone.
+    """
+
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def restatement_catalog_failure(
@@ -19186,20 +19338,24 @@ def _main() -> int:
     content, sha, ledger_repo_sha = ledger_state(
         args.ledger_repo, args.ledger_branch, args.ledger_path
     )
-    ledger_rows = [json.loads(line) for line in content.splitlines() if line.strip()]
+    # Split on "\n" alone: JSON may hold a raw U+2028 in a string, and
+    # splitlines would cut the row there.
+    ledger_lines = [line for line in content.split("\n") if line.strip()]
+    ledger_rows = [json.loads(line) for line in ledger_lines]
     existing_ids = {row["source_record_id"] for row in ledger_rows}
     # Like corrections, this rides on runs with pending work: a run with
-    # none exits above, before reading the ledger. A records, ledger or
-    # custody fault costs no resolutions: the run reports it, resolves the
-    # rest, and exits EXIT_REFUSED_ROWS, so the workflow publishes what it
-    # appended and then fails the job. The restore removes a run directory
-    # it built in part, so the next run starts clean. Anything else (a full
-    # disk, a bug) still stops the run.
+    # none exits above, before reading the ledger. The run reports a fault the
+    # rebuild names, resolves the rest, and exits EXIT_REFUSED_ROWS, so the
+    # workflow publishes what it appended and then fails the job. The rebuild
+    # removes every run directory it made before it raises, so nothing it wrote
+    # goes out with the refusal; a run it cannot confirm is gone raises
+    # RestoreCleanupError, which stops this run. A current scaled row still
+    # stops the run, at the guard below, whether or not the rebuild refused,
+    # and so does anything else (a full disk, a bug, a ledger line the run
+    # cannot read at all).
     restore_refusals: list[str] = []
     try:
-        report_restored_runs(
-            [line for line in content.split("\n") if line.strip()], args
-        )
+        report_restored_runs(ledger_lines, args)
     except (ledger_units.LedgerUnitError, CustodyError) as exc:
         _refuse_restore(exc, restore_refusals)
     refuse_a_scaled_ledger(ledger_rows)
