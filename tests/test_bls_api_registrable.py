@@ -14,16 +14,19 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import errno
 import glob
 import gzip
 import hashlib
 import itertools
 import json
+import os
 import pathlib
 import shutil
 import sys
 import tempfile
 from decimal import Decimal
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -2007,53 +2010,142 @@ def test_a_fault_in_a_later_run_leaves_no_earlier_run(
     assert left == {sibling, *kept}
 
 
-def _stuck_rmtree(monkeypatch: pytest.MonkeyPatch, stuck: pathlib.Path) -> None:
-    """Leave ``stuck`` in place on rmtree, as a file system refusing it would."""
+def _stuck_rmtree(monkeypatch: pytest.MonkeyPatch, *stuck: pathlib.Path) -> None:
+    """Leave each of ``stuck`` in place on rmtree, as a file system refusing
+    it would."""
     rmtree = shutil.rmtree
 
     def leave_it(path: object, *args: object, **kwargs: object) -> None:
-        if pathlib.Path(str(path)) == stuck:
+        if pathlib.Path(str(path)) in stuck:
             return None
         return rmtree(path, *args, **kwargs)
 
     monkeypatch.setattr(resolve_pending.shutil, "rmtree", leave_it)
 
 
-def test_a_rebuild_that_cannot_clean_up_stops_instead_of_refusing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
-) -> None:
-    monkeypatch.setattr(resolve_pending, "ROOT", tmp_path)
+def _two_restated_runs() -> tuple[list[str], pathlib.Path, pathlib.Path]:
+    """A ledger of two restatements in two runs, and those runs' directories."""
     first_line, first = _restated_record("bls.ok-1", "2026-11-04T00:00:00Z")
     second_line, second = _restated_record("bls.ok-2", "2026-11-05T00:00:00Z")
-    first_run = resolve_pending.resolution_run_dir(first["retrievedAt"])
-    second_run = resolve_pending.resolution_run_dir(second["retrievedAt"])
+    return (
+        [first_line, json.dumps(first), second_line, json.dumps(second)],
+        resolve_pending.resolution_run_dir(first["retrievedAt"]),
+        resolve_pending.resolution_run_dir(second["retrievedAt"]),
+    )
+
+
+def _refuse_custody_of(
+    monkeypatch: pytest.MonkeyPatch, refused: pathlib.Path, reason: str
+) -> None:
     finalize = resolve_pending.finalize_resolution_manifest
 
-    def refuse_the_second(run_dir: pathlib.Path, manifest: dict) -> dict:
-        if run_dir == second_run:
-            raise CustodyError("refused")
+    def refuse(run_dir: pathlib.Path, manifest: dict) -> dict:
+        if run_dir == refused:
+            raise CustodyError(reason)
         return finalize(run_dir, manifest)
 
-    monkeypatch.setattr(
-        resolve_pending, "finalize_resolution_manifest", refuse_the_second
+    monkeypatch.setattr(resolve_pending, "finalize_resolution_manifest", refuse)
+
+
+@pytest.mark.parametrize("stuck", ["first", "second", "both"])
+def test_a_rebuild_that_cannot_clean_up_stops_instead_of_refusing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, stuck: str
+) -> None:
+    monkeypatch.setattr(resolve_pending, "ROOT", tmp_path)
+    lines, first_run, second_run = _two_restated_runs()
+    left = {
+        "first": {first_run},
+        "second": {second_run},
+        "both": {first_run, second_run},
+    }[stuck]
+    # Custody text can name another run and span lines.
+    _refuse_custody_of(
+        monkeypatch, second_run, f"missing manifest:\n{second_run}/manifest.json"
     )
-    _stuck_rmtree(monkeypatch, first_run)
-    with pytest.raises(
-        resolve_pending.RestoreCleanupError, match="could not remove"
-    ) as raised:
+    _stuck_rmtree(monkeypatch, *left)
+    with pytest.raises(resolve_pending.RestoreCleanupError) as raised:
         resolve_pending.restore_restatement_runs(
-            [first_line, json.dumps(first), second_line, json.dumps(second)],
-            ledger_repo="o/r",
-            ledger_branch="b",
+            lines, ledger_repo="o/r", ledger_branch="b"
         )
     # Not a refusal, which the daily path would report and publish past.
     assert not isinstance(
         raised.value, (resolve_pending.ledger_units.LedgerUnitError, CustodyError)
     )
     assert isinstance(raised.value.__cause__, CustodyError)
+    # One line, naming the runs it left and no other: the alert reads the
+    # traceback's last line.
+    message = str(raised.value)
+    assert "\n" not in message
+    named = {
+        run
+        for run in (first_run, second_run)
+        if run.relative_to(tmp_path).as_posix() in message
+    }
+    assert named == left
+    assert {run for run in (first_run, second_run) if run.exists()} == left
+
+
+def test_a_rollback_keeps_a_run_another_writer_made(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    monkeypatch.setattr(resolve_pending, "ROOT", tmp_path)
+    lines, first_run, second_run = _two_restated_runs()
+    reference = resolve_pending.response_archive_reference
+    theirs = second_run / "manifest.json"
+
+    def then_another_writer(run_dir: pathlib.Path, **kwargs: object) -> object:
+        made = reference(run_dir, **kwargs)
+        if run_dir == second_run:
+            # After the rebuild found this run missing, before it writes.
+            theirs.parent.mkdir(parents=True)
+            theirs.write_text("{}")
+        return made
+
+    monkeypatch.setattr(
+        resolve_pending, "response_archive_reference", then_another_writer
+    )
+    with pytest.raises(FileExistsError):
+        resolve_pending.restore_restatement_runs(
+            lines, ledger_repo="o/r", ledger_branch="b"
+        )
+    assert not first_run.exists()
+    assert {path for path in tmp_path.rglob("*") if path.is_file()} == {theirs}
+
+
+def test_a_leftover_the_file_system_cannot_report_on_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    monkeypatch.setattr(resolve_pending, "ROOT", tmp_path)
+    lines, first_run, second_run = _two_restated_runs()
+    _refuse_custody_of(monkeypatch, second_run, "refused")
+    rmtree, stat, lstat = shutil.rmtree, os.stat, os.lstat
+
+    def failing_on_first_run(real: Any) -> Any:
+        def call(path: Any, *args: object, **kwargs: object) -> Any:
+            if isinstance(path, (str, os.PathLike)) and os.fspath(path) == str(
+                first_run
+            ):
+                raise OSError(errno.EIO, "Input/output error", os.fspath(path))
+            return real(path, *args, **kwargs)
+
+        return call
+
+    def leave_it_unreadable(path: object, *args: object, **kwargs: object) -> None:
+        if pathlib.Path(str(path)) == first_run:
+            # It stays, and from here the file system can't report on it. From
+            # Python 3.14, Path.exists() reads that as absent.
+            monkeypatch.setattr(os, "stat", failing_on_first_run(stat))
+            monkeypatch.setattr(os, "lstat", failing_on_first_run(lstat))
+            return None
+        return rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(resolve_pending.shutil, "rmtree", leave_it_unreadable)
+    with pytest.raises(resolve_pending.RestoreCleanupError) as raised:
+        resolve_pending.restore_restatement_runs(
+            lines, ledger_repo="o/r", ledger_branch="b"
+        )
+    assert isinstance(raised.value.__cause__, CustodyError)
     assert first_run.relative_to(tmp_path).as_posix() in str(raised.value)
-    # The run it could remove is gone; only the stuck one names itself.
-    assert not second_run.exists()
     assert second_run.relative_to(tmp_path).as_posix() not in str(raised.value)
 
 
@@ -2093,10 +2185,12 @@ def test_a_daily_run_whose_rebuild_cannot_clean_up_stops(
     # The rebuild reached the custody check of its own run and nothing after:
     # the daily run's own run was never finalized.
     assert finalized == [run_dir]
-    # It stops before the refusal line the workflow publishes past.
-    out = capsys.readouterr().out
-    assert resolve_pending.RESTORE_REFUSED not in out
-    assert not any(line.startswith("restored") for line in out.splitlines())
+    # It stops before the refusal line the workflow publishes past. The
+    # workflow reads stdout and stderr together.
+    captured = capsys.readouterr()
+    printed = captured.out + captured.err
+    assert resolve_pending.RESTORE_REFUSED not in printed
+    assert not any(line.startswith("restored") for line in printed.splitlines())
     assert run_dir.exists()
 
 
@@ -2144,6 +2238,20 @@ def test_a_daily_run_reads_a_ledger_row_holding_a_line_separator(
     ledger = _restated_june_ledger() + json.dumps(other, ensure_ascii=False) + "\n"
     row, _ = _append_through_main(monkeypatch, capsys, tmp_path, ledger)
     assert row["measure"]["unit"] == "count"
+
+
+def test_catalog_curation_reads_a_ledger_row_holding_a_line_separator() -> None:
+    # Curation reads the ledger through _jsonl_objects. Cut at the U+2028, the
+    # row would be dropped as two unparsable halves, and a strip review would
+    # decide on fewer rows than Chronicle holds.
+    other = {"source_record_id": "b", "source": {"method_notes": "x\u2028y"}}
+    payload = (
+        json.dumps({"source_record_id": "a"})
+        + "\n"
+        + json.dumps(other, ensure_ascii=False)
+        + "\n"
+    ).encode("utf-8")
+    assert resolve_pending._jsonl_objects(payload) == [{"source_record_id": "a"}, other]
 
 
 def test_the_run_directory_guard_admits_what_utc_now_stamps(

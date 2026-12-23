@@ -436,10 +436,11 @@ The resolver writes base units (`scripts/resolve_pending.py`):
   reached Thesis rebuild to the byte: the next dispatch, or the next daily run
   with pending work, rebuilds them first (`restored`), and the workflow
   publishes them. If a records, ledger or custody fault stops a daily run's
-  rebuild, the rebuild removes any directory it wrote, and the run prints
+  rebuild, the rebuild removes every run directory it made, and the run prints
   `RESTORE REFUSED`, resolves the rest and exits 3; the run's issue names the
-  fault. A restatement that leaves a scaled row current still stops the run, at
-  `refuse_a_scaled_ledger`. GitHub keeps one waiting run per concurrency group,
+  fault. Two things still stop the run instead. A run directory the rebuild
+  cannot confirm it removed raises `RestoreCleanupError`, so that no part of a
+  run is published. A current scaled row stops it at `refuse_a_scaled_ledger`. GitHub keeps one waiting run per concurrency group,
   so dispatch a restatement only when no other run of the workflow is waiting.
   A restatement resolves nothing, so it leaves the status page alone.
 - `scripts/generate_ledger_restatement_fixture.py` runs the writer and the

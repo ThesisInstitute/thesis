@@ -5,7 +5,7 @@ in its unit's base unit and stops on a ledger with a current row in a scaled
 unit. ``--restate-base-units`` left none: one release that restated every current
 scaled row, all or none. These tests hold both to the site's reader
 (site/src/data/ledger-restatements.ts), through the resolver's port of it, and
-to Chronicle's append gate (receipt 0.6.2).
+to Chronicle's append gate (receipt 0.7.0).
 
 Invariants:
 
@@ -416,16 +416,22 @@ def test_the_writer_stores_base_units_with_the_pair_it_recorded(
 def test_the_fixtures_gate_refuses_an_id_that_is_not_text(
     tmp_path: pathlib.Path, monkeypatch, record_id: object
 ) -> None:
-    # Only the gate's third row check refuses such an id: check_rows and
-    # check_binding_shapes accept it, so a fixture verdict that skipped the
-    # third check would read "accept".
-    row = _attach(tmp_path, monkeypatch, ROW)
+    # Only the gate's third row check refuses such an id (a non-empty list or
+    # object, or a non-zero number): check_rows and check_binding_shapes
+    # accept it, so a fixture verdict that skipped the third check would read
+    # "accept".
+    valid_row = _attach(tmp_path, monkeypatch, ROW)
+    valid = resolve_pending.ledger_line(valid_row)
+    assert fixture_gen._gate([valid], 0) == "accept"
+    row = copy.deepcopy(valid_row)
     row["source_record_id"] = record_id
     row["assertionVersion"] = resolve_pending.assertion_version(row)
     line = resolve_pending.ledger_line(row)
-    receipt_append_gate.check_rows([line], 0, SPEC)
-    receipt_append_gate.check_binding_shapes([line], 0)
-    assert fixture_gen._gate([line], 0) == "refuse"
+    for lines, prefix in (([line], 0), ([valid, line], 1)):
+        receipt_append_gate.check_rows(lines, prefix, SPEC)
+        receipt_append_gate.check_binding_shapes(lines, prefix)
+        # Appended after a committed line too, as the fixture's ledgers are.
+        assert fixture_gen._gate(lines, prefix) == "refuse"
 
 
 def test_the_writer_converts_a_row_no_contract_registers(

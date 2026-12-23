@@ -15899,7 +15899,10 @@ def _catalog_curation_probe(
 
 def _jsonl_objects(payload: bytes) -> list[dict[str, Any]]:
     rows = []
-    for line in payload.decode("utf-8", "replace").splitlines():
+    # On "\n" alone, as the daily path, receipt's gate and the site split the
+    # ledger: splitlines() also breaks on U+2028 inside a JSON string, and the
+    # halves would be dropped below as unparsable.
+    for line in payload.decode("utf-8", "replace").split("\n"):
         if not line.strip():
             continue
         try:
@@ -18337,7 +18340,8 @@ def restore_restatement_runs(
     refuses a restatement with a field the rebuild could not use, a run
     directory that exists in part, and a missing archive that would rebuild
     differently from the one its row names. A fault while it writes removes
-    every run it wrote, and raises RestoreCleanupError if it cannot.
+    every run directory it made, and raises RestoreCleanupError if it cannot
+    confirm that one is gone.
     Returns the run directories it rebuilt, or would rebuild.
     """
 
@@ -18407,9 +18411,16 @@ def restore_restatement_runs(
                 )
             archives.append((ROOT / reference["path"], compressed))
     if write:
+        created: list[pathlib.Path] = []
         try:
+            for run_dir in missing:
+                run_dir.parent.mkdir(parents=True, exist_ok=True)
+                # Made exclusively: a run directory that appeared after the
+                # check above is another writer's, to neither fill nor remove.
+                run_dir.mkdir()
+                created.append(run_dir)
             for path, compressed in archives:
-                path.parent.mkdir(parents=True, exist_ok=True)
+                path.parent.mkdir(exist_ok=True)
                 path.write_bytes(compressed)
             for run_dir, members in missing.items():
                 finalize_resolution_manifest(
@@ -18421,24 +18432,42 @@ def restore_restatement_runs(
                     ),
                 )
         except BaseException as exc:
-            # None of these existed before this call.
-            for run_dir in missing:
+            for run_dir in created:
                 shutil.rmtree(run_dir, ignore_errors=True)
             # A daily run reports a refusal and exits EXIT_REFUSED_ROWS, and the
             # workflow then publishes every dated resolution directory, so a
             # run this call could not remove would go out in part.
-            left = [run_dir for run_dir in missing if run_dir.exists()]
+            left = [run_dir for run_dir in created if _left_behind(run_dir)]
             if left:
+                # The failure is chained, not quoted: its text can span lines,
+                # and the alert reads the traceback's last line.
                 raise RestoreCleanupError(
                     "could not remove "
                     + ", ".join(
                         run_dir.relative_to(ROOT).as_posix() for run_dir in left
                     )
-                    + f" after the rebuild failed ({exc}); stopping so no part "
-                    "of a run is published"
+                    + f" after the rebuild failed ({type(exc).__name__}); "
+                    "stopping so no part of a run is published"
                 ) from exc
             raise
     return list(missing)
+
+
+def _left_behind(path: pathlib.Path) -> bool:
+    """Whether a directory the rollback removed may still be there.
+
+    Only a confirmed absence counts as removed. From Python 3.14,
+    ``Path.exists()`` returns False on any OSError, so a directory the file
+    system could not report on would pass as gone.
+    """
+
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def restatement_catalog_failure(
@@ -19258,11 +19287,12 @@ def _main() -> int:
     # none exits above, before reading the ledger. The run reports a fault the
     # rebuild names, resolves the rest, and exits EXIT_REFUSED_ROWS, so the
     # workflow publishes what it appended and then fails the job. The rebuild
-    # removes every run it wrote before it raises, so nothing it wrote goes out
-    # with the refusal; a run it cannot remove raises RestoreCleanupError, which
-    # stops this run. A current scaled row still stops the run, at the guard
-    # below, whether or not the rebuild refused, and so does anything else (a
-    # full disk, a bug, a ledger line the run cannot read at all).
+    # removes every run directory it made before it raises, so nothing it wrote
+    # goes out with the refusal; a run it cannot confirm is gone raises
+    # RestoreCleanupError, which stops this run. A current scaled row still
+    # stops the run, at the guard below, whether or not the rebuild refused,
+    # and so does anything else (a full disk, a bug, a ledger line the run
+    # cannot read at all).
     restore_refusals: list[str] = []
     try:
         report_restored_runs(ledger_lines, args)
