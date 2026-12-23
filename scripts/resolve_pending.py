@@ -2369,6 +2369,49 @@ def bea_archive_content_length(headers: http.client.HTTPMessage) -> int | None:
     return length
 
 
+def _bea_archive_request_key(address: str) -> str:
+    """The resource an absolute URL asks for, to compare redirect targets.
+
+    URLs that RFC 3986 normalization makes equal (sections 6.2.2 and 6.2.3)
+    share a key: scheme, host and escape case, a needless escape (`%53` for
+    `S`), dot segments, a default port and an empty path don't change it. Nor
+    do userinfo and the fragment. An escaped reserved character stays escaped,
+    because `%2F` and `/` can name different resources. An empty query (`/x?`)
+    counts as none, which matches the URLs urllib passes to redirect_request.
+    """
+
+    def normalize(escape: re.Match[str]) -> str:
+        char = chr(int(escape[1], 16))
+        return char if re.fullmatch(r"[A-Za-z0-9._~-]", char) else escape[0].upper()
+
+    # Neither step adds or removes a delimiter, so both are safe on a whole URL.
+    # quote escapes what a URL can't hold raw, like the index query's backslashes.
+    address = re.sub(r"%([0-9A-Fa-f]{2})", normalize, address)
+    address = quote(address, safe="%:/?#[]@!$&'()*+,;=")
+    try:
+        parts = urllib.parse.urlsplit(address)
+        port = parts.port
+    except ValueError:
+        return urllib.parse.urldefrag(address).url
+    scheme = parts.scheme  # urlsplit lowercases it.
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    if port is not None and port != {"http": 80, "https": 443}.get(scheme):
+        host = f"{host}:{port}"
+    # Remove dot segments, as in RFC 3986 section 5.2.4.
+    segments: list[str] = []
+    for segment in parts.path.split("/")[1:]:
+        if segment == "..":
+            del segments[-1:]
+        elif segment != ".":
+            segments.append(segment)
+    if parts.path.endswith(("/.", "/..")):
+        segments.append("")
+    path = "/" + "/".join(segments)
+    return urllib.parse.urlunsplit((scheme, host, path, parts.query, ""))
+
+
 def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
     """(body, lower-cased headers, retrievedAt, finalUrl), pinned to BEA."""
 
@@ -2387,12 +2430,35 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
             msg: str,
             headers: Any,
         ) -> Any:
-            # urllib parses the raw destination before calling redirect_request.
-            destination = headers.get("Location", headers.get("URI"))
+            # urllib parses the raw destination before calling redirect_request,
+            # taking Location over URI as here.
+            field = "Location" if "Location" in headers else "URI"
+            destination = headers.get(field)
             if destination is not None:
+                # A field value excludes surrounding spaces and tabs, but
+                # http.client keeps trailing ones and urllib would quote them
+                # into the URL, so hand urllib the trimmed value.
+                destination = destination.strip(" \t")
+                headers.replace_header(field, destination)
+                # urljoin can read a blank or hostless destination as this same
+                # URL, and urllib would then ask for it again.
+                if not destination.strip():
+                    raise http.client.HTTPException(
+                        "blank archive redirect destination"
+                    )
                 try:
+                    # Inside the value, urlsplit drops tabs and newlines and
+                    # strips leading control characters, so a raw check could
+                    # pass what it then reads as hostless.
+                    if re.search(r"[\x00-\x1f\x7f]", destination):
+                        raise ValueError(f"control character in {destination!r}")
+                    parsed = urllib.parse.urlsplit(destination)
+                    if (
+                        parsed.scheme or destination.startswith("//")
+                    ) and not parsed.hostname:
+                        raise ValueError(f"no host in {destination!r}")
                     # urlsplit validates the port only when it is accessed.
-                    _ = urllib.parse.urlsplit(destination).port
+                    _ = parsed.port
                 except ValueError as exc:
                     raise BeaArchiveCustodyError(
                         f"invalid archive redirect destination: {exc}"
@@ -2403,10 +2469,25 @@ def bea_archive_http_get(url: str) -> tuple[bytes, dict[str, str], str, str]:
         http_error_307 = http_error_308 = http_error_302
 
         def redirect_request(
-            self, *args: Any, **kwargs: Any
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+            newurl: str,
         ) -> urllib.request.Request | None:
+            # Any destination that resolves to a URL this fetch has already
+            # requested would only ask for it again, so stop at once.
+            requested = {url, req.full_url, *getattr(req, "redirect_dict", {})}
+            if _bea_archive_request_key(newurl) in {
+                _bea_archive_request_key(seen) for seen in requested
+            }:
+                raise http.client.HTTPException(
+                    "archive redirect leads back to a URL already requested"
+                )
             try:
-                return super().redirect_request(*args, **kwargs)
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
             except ValueError as exc:
                 raise BeaArchiveCustodyError(str(exc)) from exc
 
@@ -19657,7 +19738,8 @@ def _main() -> int:
             if binding.get("expectedReleaseWindow") != expected_window:
                 print(
                     "  FORECAST/REGISTERED RELEASE DATE MISMATCH "
-                    f"(refusing): {ref} — forecast {release_day} is outside "
+                    f"(refusing): {ref} — the registered window must be exactly "
+                    f"{expected_window!r}, got "
                     f"{binding.get('expectedReleaseWindow')!r}"
                 )
                 continue
@@ -19716,7 +19798,8 @@ def _main() -> int:
             if binding.get("expectedReleaseWindow") != expected_window:
                 print(
                     "  FORECAST/REGISTERED RELEASE DATE MISMATCH "
-                    f"(refusing): {ref} — forecast {release_day} is outside "
+                    f"(refusing): {ref} — the registered window must be exactly "
+                    f"{expected_window!r}, got "
                     f"{binding.get('expectedReleaseWindow')!r}"
                 )
                 continue

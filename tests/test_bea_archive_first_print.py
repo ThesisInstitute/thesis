@@ -30,11 +30,15 @@ import json
 import pathlib
 import re
 import socket
+import string
 import sys
 import threading
 import urllib.error
+import urllib.request
+import urllib.response
 import warnings
 import zipfile
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 from xml.sax.saxutils import escape
@@ -1108,14 +1112,26 @@ def _loopback_first_print(
     headers: tuple[tuple[str, str], ...] = (),
     body: bytes | None = None,
     query: bool = False,
+    declare_length: bool = True,
+    requested: list[str] | None = None,
+    protocol: str = "HTTP/1.0",
+    location: Callable[[str], str] | None = None,
+    location_fields: tuple[str, ...] = ("Location",),
 ) -> tuple[Any, str, str]:
     """Vary one response and serve a valid, small body for the other."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = protocol
+
         def do_GET(self) -> None:  # noqa: N802 - HTTP handler API
             name = "INDEX" if self.path.startswith("/index?") else "WORKBOOK"
+            if requested is not None:
+                requested.append(name)
             raw = _LOOPBACK_BODIES[name]
             fields = headers if name == resource else ()
+            if name == resource and location is not None:
+                target = location(self.path)
+                fields = (*fields, *((field, target) for field in location_fields))
             if name == resource and body is not None:
                 raw = body
             self.send_response(status if name == resource else 200)
@@ -1123,7 +1139,9 @@ def _loopback_first_print(
                 self.send_header(key, value)
             if name == "WORKBOOK":
                 self.send_header("last-modified", WORKBOOK_HEADERS["last-modified"])
-            if not any(key.lower() == "content-length" for key, _ in fields):
+            if (declare_length or name != resource) and not any(
+                key.lower() == "content-length" for key, _ in fields
+            ):
                 self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -1224,13 +1242,74 @@ def test_bad_content_length_defers(
 
 
 @pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
-def test_equal_coalesced_lengths_resolve(
-    monkeypatch: pytest.MonkeyPatch, resource: str
+@pytest.mark.parametrize(
+    "lengths", [("{size}, {size}",), ("{size}", "{size}")], ids=["one-field", "two"]
+)
+def test_equal_repeated_lengths_resolve(
+    monkeypatch: pytest.MonkeyPatch, resource: str, lengths: tuple[str, ...]
 ) -> None:
     size = len(_LOOPBACK_BODIES[resource])
     capture, _, _ = _loopback_first_print(
-        monkeypatch, resource, headers=(("Content-Length", f"{size}, {size}"),)
+        monkeypatch,
+        resource,
+        headers=tuple(("Content-Length", field.format(size=size)) for field in lengths),
     )
+    assert capture is not None and capture.value == 4623.657
+
+
+def _chunked(raw: bytes) -> bytes:
+    half = len(raw) // 2
+    chunks = (raw[:half], raw[half:], b"")
+    return b"".join(f"{len(part):x}\r\n".encode() + part + b"\r\n" for part in chunks)
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize(
+    ("chunked", "protocol"),
+    [(False, "HTTP/1.0"), (False, "HTTP/1.1"), (True, "HTTP/1.1")],
+    ids=["close-delimited", "close-delimited-1.1", "chunked"],
+)
+def test_complete_response_without_a_length_resolves(
+    monkeypatch: pytest.MonkeyPatch, resource: str, chunked: bool, protocol: str
+) -> None:
+    raw = _LOOPBACK_BODIES[resource]
+    capture, _, _ = _loopback_first_print(
+        monkeypatch,
+        resource,
+        headers=(("Transfer-Encoding", "chunked"),) if chunked else (),
+        body=_chunked(raw) if chunked else raw,
+        declare_length=False,
+        protocol=protocol,
+    )
+    assert capture is not None and capture.value == 4623.657
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize("missing", [5, 9], ids=["no-final-chunk", "inside-a-chunk"])
+def test_truncated_chunked_response_defers(
+    monkeypatch: pytest.MonkeyPatch, resource: str, missing: int
+) -> None:
+    # The last five bytes are the zero chunk that ends the body.
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        headers=(("Transfer-Encoding", "chunked"),),
+        body=_chunked(_LOOPBACK_BODIES[resource])[:-missing],
+        declare_length=False,
+        protocol="HTTP/1.1",
+    )
+    _assert_fetch_failed(result, resource, "IncompleteRead:")
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+def test_complete_response_at_the_cap_resolves(
+    monkeypatch: pytest.MonkeyPatch, resource: str
+) -> None:
+    cap = max(map(len, _LOOPBACK_BODIES.values()))
+    monkeypatch.setattr(resolve_pending, "BEA_ARCHIVE_MAX_WORKBOOK_BYTES", cap)
+    raw = _LOOPBACK_BODIES[resource].ljust(cap)
+    capture, _, _ = _loopback_first_print(monkeypatch, resource, body=raw)
+    assert len(raw) == cap
     assert capture is not None and capture.value == 4623.657
 
 
@@ -1245,6 +1324,7 @@ def test_length_with_transfer_encoding_defers(
         resource,
         headers=(("Content-Length", str(len(raw))), ("Transfer-Encoding", "chunked")),
         body=f"{len(raw):x}\r\n".encode() + raw + b"\r\n0\r\n\r\n",
+        protocol="HTTP/1.1",
     )
     _assert_fetch_failed(result, resource, "HTTPException:")
 
@@ -1283,6 +1363,236 @@ def test_http_error_without_destination_defers(
 ) -> None:
     result = _loopback_first_print(monkeypatch, "INDEX", status=status, body=b"")
     _assert_fetch_failed(result, "INDEX", f"HTTPError: HTTP Error {status}")
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        (("Location", ""),),
+        (("Location", "\f"),),
+        (("URI", ""),),
+        (("Location", ""), ("URI", "https://localhost/")),
+    ],
+    ids=["location", "form-feed", "uri", "location-before-uri"],
+)
+def test_blank_redirect_destination_defers_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+    resource: str,
+    headers: tuple[tuple[str, str], ...],
+) -> None:
+    requested: list[str] = []
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=302,
+        headers=headers,
+        body=b"",
+        requested=requested,
+    )
+    _assert_fetch_failed(result, resource, "HTTPException: blank archive redirect")
+    assert requested.count(resource) == 1
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize("destination", ["http://", "https://", "https:", "//", "///"])
+def test_hostless_redirect_destination_refuses_at_once(
+    monkeypatch: pytest.MonkeyPatch, resource: str, destination: str
+) -> None:
+    requested: list[str] = []
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=302,
+        headers=(("Location", destination),),
+        body=b"",
+        requested=requested,
+    )
+    _assert_http_custody_refusal(
+        result, "invalid archive redirect destination: no host"
+    )
+    assert requested.count(resource) == 1
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize(
+    "destination", ["/\t/", "/a\x01b", "/a\x7fb"], ids=["tab", "c0", "delete"]
+)
+def test_redirect_with_a_control_character_refuses_at_once(
+    monkeypatch: pytest.MonkeyPatch, resource: str, destination: str
+) -> None:
+    # urllib reads "/\t/" as "//", the same URL again.
+    requested: list[str] = []
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=302,
+        headers=(("Location", destination),),
+        body=b"",
+        requested=requested,
+    )
+    _assert_http_custody_refusal(
+        result, "invalid archive redirect destination: control character"
+    )
+    assert requested.count(resource) == 1
+
+
+_AGAIN = "&again"
+
+
+def _toggle_again(path: str) -> str:
+    return path.removesuffix(_AGAIN) if path.endswith(_AGAIN) else path + _AGAIN
+
+
+def _a_b_c_b(path: str) -> str:
+    # The original URL, then B, then C, then back to B.
+    if path.endswith("&b"):
+        return path.removesuffix("&b") + "&c"
+    if path.endswith("&c"):
+        return path.removesuffix("&c") + "&b"
+    return path + "&b"
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize(
+    ("location", "requests"),
+    [
+        (lambda path: path, 1),
+        (lambda path: path + "#again", 1),
+        (lambda path: path.rsplit("/", 1)[-1], 1),
+        (lambda path: path + "\t", 1),
+        (lambda path: path + " ", 1),
+        (lambda path: path + "\t ", 1),
+        (_toggle_again, 2),
+        (_a_b_c_b, 3),
+    ],
+    ids=[
+        "same-path",
+        "same-path-with-fragment",
+        "relative-self",
+        "same-path-trailing-tab",
+        "same-path-trailing-space",
+        "same-path-trailing-tab-and-space",
+        "two-step-loop",
+        "loop-to-an-earlier-redirect",
+    ],
+)
+def test_redirect_back_to_a_requested_url_defers_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+    resource: str,
+    location: Callable[[str], str],
+    requests: int,
+) -> None:
+    requested: list[str] = []
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=302,
+        body=b"",
+        requested=requested,
+        location=location,
+    )
+    _assert_fetch_failed(
+        result, resource, "HTTPException: archive redirect leads back to a URL"
+    )
+    assert requested.count(resource) == requests
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize(
+    "location_fields",
+    [("URI",), ("Location", "Location")],
+    ids=["uri-only", "duplicate-location"],
+)
+def test_redirect_whitespace_is_trimmed_in_the_field_urllib_reads(
+    monkeypatch: pytest.MonkeyPatch, resource: str, location_fields: tuple[str, ...]
+) -> None:
+    # Untrimmed, urllib would quote the space and request a different URL.
+    requested: list[str] = []
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=302,
+        body=b"",
+        requested=requested,
+        location=lambda path: path + " ",
+        location_fields=location_fields,
+    )
+    _assert_fetch_failed(
+        result, resource, "HTTPException: archive redirect leads back to a URL"
+    )
+    assert requested.count(resource) == 1
+
+
+@pytest.mark.parametrize(
+    ("resource", "text", "respelled"),
+    [
+        ("INDEX", "%2F", "%2f"),
+        ("WORKBOOK", "Section5all", "%53ection5all"),
+        ("INDEX", "%5C", "\\"),
+        ("WORKBOOK", "/files/", "/x/%2e%2E/files/"),
+    ],
+    ids=["escape-case", "escaped-letter", "raw-backslash", "escaped-dot-segments"],
+)
+def test_redirect_to_a_requested_url_spelled_differently_defers_at_once(
+    monkeypatch: pytest.MonkeyPatch, resource: str, text: str, respelled: str
+) -> None:
+    paths: list[str] = []
+
+    def location(path: str) -> str:
+        paths.append(path)
+        return path.replace(text, respelled)
+
+    result = _loopback_first_print(
+        monkeypatch, resource, status=302, body=b"", location=location
+    )
+    _assert_fetch_failed(
+        result, resource, "HTTPException: archive redirect leads back to a URL"
+    )
+    assert len(paths) == 1 and text in paths[0]
+
+
+@pytest.mark.parametrize(
+    "destination",
+    ["../Advance_July-30-2026//Section5all_xls.xlsx", WORKBOOK_URL + ";"],
+    ids=["relative-doubled-slash", "trailing-semicolon"],
+)
+def test_redirect_urllib_rewrites_to_a_requested_url_defers_at_once(
+    monkeypatch: pytest.MonkeyPatch, destination: str
+) -> None:
+    # This records urllib's behavior. It drops the doubled slash and the
+    # semicolon before our handler compares URLs, so each different address
+    # arrives as the workbook URL already requested.
+    requested: list[str] = []
+
+    def https_open(
+        _handler: urllib.request.HTTPSHandler, request: urllib.request.Request
+    ) -> urllib.response.addinfourl:
+        requested.append(request.full_url)
+        index = request.full_url == INDEX_URL
+        headers = http.client.HTTPMessage()
+        for name, value in (
+            INDEX_HEADERS if index else {"Location": destination}
+        ).items():
+            headers[name] = value
+        response = urllib.response.addinfourl(
+            io.BytesIO(INDEX if index else b""),
+            headers,
+            request.full_url,
+            200 if index else 302,
+        )
+        response.msg = ""  # urllib reads the reason phrase from here.
+        return response
+
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", https_open)
+    result = resolve_pending.bea_archive_first_print(
+        _spec(NONRES), _archive_spec(NONRES), PERIOD, RELEASE_DAY, {}
+    )
+    _assert_fetch_failed(
+        result, "WORKBOOK", "HTTPException: archive redirect leads back to a URL"
+    )
+    assert requested == [INDEX_URL, WORKBOOK_URL]
 
 
 @pytest.mark.parametrize(
@@ -1525,6 +1835,9 @@ def test_main_refuses_a_changed_archive_binding_before_fetch(
 
 
 @pytest.mark.parametrize(
+    "today", [RELEASE_DAY, dt.date(2026, 8, 7)], ids=["release-day", "archive"]
+)
+@pytest.mark.parametrize(
     ("start", "end"),
     [("2026-07-30", "2026-07-31"), ("2026-07-29", "2026-07-30")],
 )
@@ -1533,6 +1846,7 @@ def test_main_refuses_a_registration_whose_window_is_not_the_release_day(
     capsys: pytest.CaptureFixture[str],
     start: str,
     end: str,
+    today: dt.date,
 ) -> None:
     ref, envelope, forecast = _registration(NONRES)
     binding = envelope["contract"]["sourceBinding"]
@@ -1540,15 +1854,20 @@ def test_main_refuses_a_registration_whose_window_is_not_the_release_day(
     _run_main(
         monkeypatch,
         [(ref, envelope, forecast)],
-        today=dt.date(2026, 8, 7),
-        now="2026-08-07T15:00:00Z",
+        today=today,
+        now=f"{today}T15:00:00Z",
         archive=lambda *_args: pytest.fail("a drifted window must refuse first"),
     )
 
     assert resolve_pending.main() == 0
 
     output = capsys.readouterr().out
-    assert f"  FORECAST/REGISTERED RELEASE DATE MISMATCH (refusing): {ref}" in output
+    expected = {"start": "2026-07-30", "end": "2026-07-30"}
+    assert (
+        f"  FORECAST/REGISTERED RELEASE DATE MISMATCH (refusing): {ref} — the "
+        f"registered window must be exactly {expected!r}, got "
+        f"{binding['expectedReleaseWindow']!r}\n"
+    ) in output
 
 
 @pytest.mark.parametrize(
@@ -1675,3 +1994,74 @@ def test_the_append_gate_accepts_both_archive_rows(
         assert attached["measure"]["unit"] == projection["unit"] == "usd"
         assert attached["source"]["recorded_value"] == recorded
         assert attached["source"]["recorded_unit"] == "usd_billions"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "https://APPS.bea.gov/histdata/x.xlsx",
+            "https://apps.bea.gov/histdata/x.xlsx",
+        ),
+        ("HTTPS://apps.bea.gov/x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov:443/x", "https://apps.bea.gov/x"),
+        ("http://apps.bea.gov:80/x", "http://apps.bea.gov/x"),
+        ("https://apps.bea.gov", "https://apps.bea.gov/"),
+        ("https://apps.bea.gov/x#part", "https://apps.bea.gov/x"),
+        ("https://user@apps.bea.gov/x", "https://apps.bea.gov/x"),
+        ("https://[::1]:443/x", "https://[::1]/x"),
+        ("https://apps.bea.gov/x?p=%2fa%5cb", "https://apps.bea.gov/x?p=%2Fa%5Cb"),
+        ("https://apps.bea.gov/%53%5f5%2exlsx", "https://apps.bea.gov/S_5.xlsx"),
+        ("https://%41pps%2Ebea.gov/x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/x?p=a\\b", "https://apps.bea.gov/x?p=a%5Cb"),
+        ("https://apps.bea.gov/a/./b/../x", "https://apps.bea.gov/a/x"),
+        ("https://apps.bea.gov/a/%2e%2E/x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/../x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/a/x/..", "https://apps.bea.gov/a/"),
+        ("https://apps.bea.gov/a/.", "https://apps.bea.gov/a/"),
+    ],
+)
+def test_archive_request_key_ignores_what_picks_no_resource(
+    first: str, second: str
+) -> None:
+    key = resolve_pending._bea_archive_request_key
+    assert key(first) == key(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("https://apps.bea.gov:8443/x", "https://apps.bea.gov/x"),
+        ("http://apps.bea.gov:443/x", "https://apps.bea.gov/x"),
+        ("http://apps.bea.gov/x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/X", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/x?a=1", "https://apps.bea.gov/x?a=2"),
+        ("https://www.bea.gov/x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/a%2Fb", "https://apps.bea.gov/a/b"),
+        ("https://apps.bea.gov/%2541", "https://apps.bea.gov/A"),
+        ("https://apps.bea.gov//x", "https://apps.bea.gov/x"),
+        ("https://apps.bea.gov/a/", "https://apps.bea.gov/a"),
+        ("https://apps.bea.gov/x?p=/a/../b", "https://apps.bea.gov/x?p=/b"),
+    ],
+)
+def test_archive_request_key_keeps_what_picks_the_resource(
+    first: str, second: str
+) -> None:
+    key = resolve_pending._bea_archive_request_key
+    assert key(first) != key(second)
+
+
+def test_archive_request_key_unescapes_only_unreserved_characters() -> None:
+    # The character sets are RFC 3986 sections 2.2 and 2.3.
+    def escape(text: str) -> str:
+        return "".join(f"%{ord(char):02x}" for char in text)
+
+    key = resolve_pending._bea_archive_request_key
+    url = "https://apps.bea.gov/x?p="
+    unreserved = string.ascii_letters + string.digits + "-._~"
+    reserved = ":/?#[]@!$&'()*+,;="
+    assert key(url + escape(unreserved)) == url + unreserved
+    kept = escape(reserved + "%")
+    assert key(url + kept) == url + kept.upper()
+    raw = reserved.replace("#", "")  # A raw # starts the fragment.
+    assert key(url + raw) == url + raw

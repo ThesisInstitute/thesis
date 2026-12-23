@@ -259,8 +259,16 @@ pending past its registered release day, the resolver reads BEA's Data Archive
 copy of the Section 5 workbook in the quarter's `Advance_<Month>-<DD>-<YYYY>`
 folder at `https://apps.bea.gov/histdata/`. Transport failures defer
 resolution with `SOURCE_UNREACHABLE`. These include a misconfigured proxy,
-a status other than 200, a `Content-Range`, and a redirect that names no
-destination. For both the index and the workbook, every `Content-Length`
+a status other than 200, a `Content-Range`, a redirect with a missing or
+blank destination, and a redirect back to a URL the same fetch already
+requested. URLs that RFC 3986 normalization makes equal (percent-encoding,
+dot segments, host case, a default port) count as one URL, and userinfo and
+fragments are ignored.
+The comparison uses the address as Python's urllib resolves it. urllib drops
+a doubled slash in a relative redirect whose path doesn't start with `/`, a
+semicolon at the end of an address's path, and a `?` with nothing after it.
+If what is left is a URL already requested, that redirect also defers.
+For both the index and the workbook, every `Content-Length`
 must be an ASCII decimal count matching the bytes read. Repeated or
 comma-separated counts must agree. Invalid or conflicting lengths, a length
 alongside `Transfer-Encoding`, and incomplete transfers all defer. A quarter
