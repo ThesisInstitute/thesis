@@ -1113,6 +1113,7 @@ def _loopback_first_print(
     requested: list[str] | None = None,
     protocol: str = "HTTP/1.0",
     location: Callable[[str], str] | None = None,
+    location_fields: tuple[str, ...] = ("Location",),
 ) -> tuple[Any, str, str]:
     """Vary one response and serve a valid, small body for the other."""
 
@@ -1126,7 +1127,8 @@ def _loopback_first_print(
             raw = _LOOPBACK_BODIES[name]
             fields = headers if name == resource else ()
             if name == resource and location is not None:
-                fields = (*fields, ("Location", location(self.path)))
+                target = location(self.path)
+                fields = (*fields, *((field, target) for field in location_fields))
             if name == resource and body is not None:
                 raw = body
             self.send_response(status if name == resource else 200)
@@ -1491,6 +1493,32 @@ def test_redirect_back_to_a_requested_url_defers_at_once(
         result, resource, "HTTPException: archive redirect leads back to a URL"
     )
     assert requested.count(resource) == requests
+
+
+@pytest.mark.parametrize("resource", ["INDEX", "WORKBOOK"])
+@pytest.mark.parametrize(
+    "location_fields",
+    [("URI",), ("Location", "Location")],
+    ids=["uri-only", "duplicate-location"],
+)
+def test_redirect_whitespace_is_trimmed_in_the_field_urllib_reads(
+    monkeypatch: pytest.MonkeyPatch, resource: str, location_fields: tuple[str, ...]
+) -> None:
+    # Untrimmed, urllib would quote the space and request a different URL.
+    requested: list[str] = []
+    result = _loopback_first_print(
+        monkeypatch,
+        resource,
+        status=302,
+        body=b"",
+        requested=requested,
+        location=lambda path: path + " ",
+        location_fields=location_fields,
+    )
+    _assert_fetch_failed(
+        result, resource, "HTTPException: archive redirect leads back to a URL"
+    )
+    assert requested.count(resource) == 1
 
 
 @pytest.mark.parametrize(
