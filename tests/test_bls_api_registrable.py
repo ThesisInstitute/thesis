@@ -2063,24 +2063,40 @@ def test_a_daily_run_whose_rebuild_cannot_clean_up_stops(
     tmp_path: pathlib.Path,
 ) -> None:
     monkeypatch.setattr(resolve_pending, "ROOT", tmp_path)
-    june, restated = _restated_june_rows()
+    # The ledger exactly as the passing daily tests hold it, so the rebuild
+    # gets past its checks and writes the restatement run.
+    ledger = _restated_june_ledger()
+    restated = json.loads(ledger.splitlines()[1])
     run_dir = resolve_pending.resolution_run_dir(restated["retrievedAt"])
+    finalize = resolve_pending.finalize_resolution_manifest
+    finalized: list[pathlib.Path] = []
 
-    def refuse(_run_dir: pathlib.Path, _manifest: dict) -> dict:
-        raise CustodyError("refused")
+    def refuse_the_restatement(path: pathlib.Path, manifest: dict) -> dict:
+        finalized.append(path)
+        if path == run_dir:
+            raise CustodyError("refused")
+        return finalize(path, manifest)
 
-    monkeypatch.setattr(resolve_pending, "finalize_resolution_manifest", refuse)
+    monkeypatch.setattr(
+        resolve_pending, "finalize_resolution_manifest", refuse_the_restatement
+    )
     _stuck_rmtree(monkeypatch, run_dir)
-    with pytest.raises(resolve_pending.RestoreCleanupError):
+    with pytest.raises(resolve_pending.RestoreCleanupError) as raised:
         _append_through_main(
             monkeypatch,
             capsys,
             tmp_path,
-            f"{json.dumps(june)}\n{json.dumps(restated)}\n",
+            ledger,
             exit_code=resolve_pending.EXIT_REFUSED_ROWS,
         )
+    assert isinstance(raised.value.__cause__, CustodyError)
+    # The rebuild reached the custody check of its own run and nothing after:
+    # the daily run's own run was never finalized.
+    assert finalized == [run_dir]
     # It stops before the refusal line the workflow publishes past.
-    assert resolve_pending.RESTORE_REFUSED not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert resolve_pending.RESTORE_REFUSED not in out
+    assert not any(line.startswith("restored") for line in out.splitlines())
     assert run_dir.exists()
 
 
