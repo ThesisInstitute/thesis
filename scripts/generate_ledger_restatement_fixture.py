@@ -28,8 +28,9 @@ the resolver's own writer over real Chronicle rows and records:
   reader that took the steps in another order, or reached the later row of
   a step first, would refuse for the other defect. Each case records what
   the port returned, the id each restatement it accepted supersedes or its
-  refusal, and whether Chronicle's append gate (receipt 0.7.0
-  ``check_rows`` and ``check_binding_shapes``) accepts the ledger.
+  refusal, and whether the row checks of Chronicle's append gate (receipt
+  0.7.0 ``check_rows``, ``check_binding_shapes`` and
+  ``check_appended_row_types``) accept the ledger.
 
 site/src/__tests__/ledger-restatement-fixture.test.ts replays every case
 through the site's reader, which must refuse exactly the cases the port
@@ -53,7 +54,11 @@ from typing import Any
 import ledger_units
 import resolve_pending
 from generate_receipt_current_view_fixture import SPEC
-from receipt.append_gate import check_binding_shapes, check_rows
+from receipt.append_gate import (
+    check_appended_row_types,
+    check_binding_shapes,
+    check_rows,
+)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "site" / "src" / "__tests__" / "fixtures" / "ledger-restatements.json"
@@ -118,6 +123,7 @@ def _gate(lines: list[str], prefix: int) -> str:
     try:
         check_rows(lines, prefix, SPEC)
         check_binding_shapes(lines, prefix)
+        check_appended_row_types(lines, prefix)
     except Exception:  # receipt raises several types; any one refuses
         return "refuse"
     return "accept"

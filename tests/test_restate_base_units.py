@@ -407,8 +407,25 @@ def test_the_writer_stores_base_units_with_the_pair_it_recorded(
     assert resolve_pending.check_restatements([line]) == []
     receipt_append_gate.check_rows([line], 0, SPEC)
     receipt_append_gate.check_binding_shapes([line], 0)
+    receipt_append_gate.check_appended_row_types([line], 0)
     run_dir = resolve_pending.resolution_run_dir(WRITTEN_AT)
     assert len(list((run_dir / "responses").iterdir())) == 1
+
+
+@pytest.mark.parametrize("record_id", [[1], {"x": 1}, 7])
+def test_the_fixtures_gate_refuses_an_id_that_is_not_text(
+    tmp_path: pathlib.Path, monkeypatch, record_id: object
+) -> None:
+    # Only the gate's third row check refuses such an id: check_rows and
+    # check_binding_shapes accept it, so a fixture verdict that skipped the
+    # third check would read "accept".
+    row = _attach(tmp_path, monkeypatch, ROW)
+    row["source_record_id"] = record_id
+    row["assertionVersion"] = resolve_pending.assertion_version(row)
+    line = resolve_pending.ledger_line(row)
+    receipt_append_gate.check_rows([line], 0, SPEC)
+    receipt_append_gate.check_binding_shapes([line], 0)
+    assert fixture_gen._gate([line], 0) == "refuse"
 
 
 def test_the_writer_converts_a_row_no_contract_registers(
@@ -524,6 +541,7 @@ def test_the_writers_restatements_pass_the_site_port_and_the_gate() -> None:
     assert len(restatements) == len(built) == len(_scaled_lines(sample)) == 19
     receipt_append_gate.check_rows(lines, len(sample), SPEC)
     receipt_append_gate.check_binding_shapes(lines, len(sample))
+    receipt_append_gate.check_appended_row_types(lines, len(sample))
     # Nothing is left to restate.
     assert not resolve_pending.scaled_current_rows([json.loads(line) for line in lines])
     assert (
