@@ -1,11 +1,11 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-22",
+  "asOf": "2026-12-23",
   "run": {
     "logAvailable": true,
-    "completed": true,
+    "completed": false,
     "loopCompleted": true,
-    "error": ""
+    "error": "LedgerProposalError  append gate failed for PolicyEngine/chronicle 512  Append gate  failure (https //github.com/PolicyEngine/chronicle/actions/runs/51422723366/job/158895176745)  refusing to merge"
   },
   "targets": {
     "ons.labour.claimant_count.2026_06.first_print": {
@@ -804,6 +804,6 @@
       "reason": "The resolver refused this target at its first-print check."
     }
   },
-  "generatedAtUtc": "2026-12-22T20:03:53Z",
-  "workflowRun": "51156046957"
+  "generatedAtUtc": "2026-12-23T20:01:17Z",
+  "workflowRun": "51421772671"
 }
