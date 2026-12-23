@@ -34,6 +34,8 @@ import string
 import sys
 import threading
 import urllib.error
+import urllib.request
+import urllib.response
 import warnings
 import zipfile
 from collections.abc import Callable
@@ -1548,6 +1550,49 @@ def test_redirect_to_a_requested_url_spelled_differently_defers_at_once(
         result, resource, "HTTPException: archive redirect leads back to a URL"
     )
     assert len(paths) == 1 and text in paths[0]
+
+
+@pytest.mark.parametrize(
+    "destination",
+    ["../Advance_July-30-2026//Section5all_xls.xlsx", WORKBOOK_URL + ";"],
+    ids=["relative-doubled-slash", "trailing-semicolon"],
+)
+def test_redirect_urllib_rewrites_to_a_requested_url_defers_at_once(
+    monkeypatch: pytest.MonkeyPatch, destination: str
+) -> None:
+    # This records urllib's behavior. It drops the doubled slash and the
+    # semicolon before our handler compares URLs, so each different address
+    # arrives as the workbook URL already requested.
+    requested: list[str] = []
+
+    def https_open(
+        _handler: urllib.request.HTTPSHandler, request: urllib.request.Request
+    ) -> urllib.response.addinfourl:
+        requested.append(request.full_url)
+        index = request.full_url == INDEX_URL
+        headers = http.client.HTTPMessage()
+        for name, value in (
+            INDEX_HEADERS if index else {"Location": destination}
+        ).items():
+            headers[name] = value
+        response = urllib.response.addinfourl(
+            io.BytesIO(INDEX if index else b""),
+            headers,
+            request.full_url,
+            200 if index else 302,
+        )
+        response.msg = ""  # urllib reads the reason phrase from here.
+        return response
+
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", https_open)
+    result = resolve_pending.bea_archive_first_print(
+        _spec(NONRES), _archive_spec(NONRES), PERIOD, RELEASE_DAY, {}
+    )
+    _assert_fetch_failed(
+        result, "WORKBOOK", "HTTPException: archive redirect leads back to a URL"
+    )
+    assert requested == [INDEX_URL, WORKBOOK_URL]
 
 
 @pytest.mark.parametrize(

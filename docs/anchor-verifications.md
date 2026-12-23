@@ -264,6 +264,10 @@ blank destination, and a redirect back to a URL the same fetch already
 requested. URLs that RFC 3986 normalization makes equal (percent-encoding,
 dot segments, host case, a default port) count as one URL, and userinfo and
 fragments are ignored.
+The comparison uses the address as Python's urllib resolves it. urllib drops
+a doubled slash in a relative redirect whose path doesn't start with `/`, a
+semicolon at the end of an address's path, and a `?` with nothing after it.
+If what is left is a URL already requested, that redirect also defers.
 For both the index and the workbook, every `Content-Length`
 must be an ASCII decimal count matching the bytes read. Repeated or
 comma-separated counts must agree. Invalid or conflicting lengths, a length
