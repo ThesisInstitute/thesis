@@ -22,17 +22,22 @@ and held the ledger branch red until a curation pull request landed
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import hashlib
+import io
 import json
 import pathlib
 import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
+from http import HTTPStatus
 
 import pytest
-from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis import event as hypothesis_event
 from hypothesis import strategies as st
 
@@ -46,8 +51,8 @@ ARCH = rp.ARCH_CHECKS_GATE
 
 
 class _FakeClock:
-    def __init__(self) -> None:
-        self.now = 0.0
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
 
     def __call__(self) -> float:
         return self.now
@@ -184,50 +189,529 @@ def test_a_failed_read_while_awaiting_arch_checks_never_refuses(monkeypatch) -> 
     assert verdicts[ARCH][0] == "pending" and reads == 2
 
 
-def _issue_api(calls: list, pages: list[list[dict]]):
-    def api(*args: str, input_body=None, **_kwargs) -> str:
-        calls.append((args, input_body))
-        joined = " ".join(args)
-        if "/issues?state=open" in joined:
-            page = int(joined.rsplit("page=", 1)[1])
-            return json.dumps(pages[page - 1] if page <= len(pages) else [])
-        return json.dumps({"number": 99, "html_url": "https://x/99", "id": 1})
+# --- Issue filing shares one deadline -----------------------------------------
 
-    return api
+
+_FILING_START = 10_000.0
+_FILED = "ledger curation filed:"
+_UNCONFIRMED = "ledger curation issue filing unconfirmed:"
+_FAILED = "could not file the ledger curation issue:"
+_NO_LOCATION = f"{REPO} (issue created, but GitHub's response named no URL)"
+_ISSUE_URL = "https://x/512"
+
+
+def _assert_filing_outcome(out: str, expected: str) -> None:
+    outcomes = [
+        line.lstrip() for line in out.splitlines()
+        if line.lstrip().startswith((_FILED, _UNCONFIRMED, _FAILED))
+    ]
+    assert len(outcomes) == 1 and outcomes[0].startswith(expected), out
+
+
+def _included_response(status: int, body: str) -> str:
+    return (
+        f"HTTP/2.0 {status} {HTTPStatus(status).phrase}\n"
+        "Content-Type: application/json\r\n"
+        f"\r\n{body}"
+    )
+
+
+@dataclasses.dataclass
+class _IssueGh:
+    """In-memory subprocess.run for the real _gh_api. Record the endpoint,
+    timeout and start of every call, including a POST that never answers.
+    Unspecified latencies are zero, None means stalled. Full pages precede
+    a short last page that holds the curation issue if match is true.
+    """
+
+    clock: _FakeClock
+    open_pages: int = 0
+    match: bool = False
+    latencies: list[float | None] = dataclasses.field(default_factory=list)
+    lookup_error: str = ""
+    post_status: int | None = 201
+    post_error: str = ""
+    post_response: str = '{"number": 99, "html_url": "https://x/99"}'
+    calls: list[tuple[str, float, float]] = dataclasses.field(
+        default_factory=list, init=False
+    )
+    posts: list[tuple[str, str]] = dataclasses.field(default_factory=list, init=False)
+
+    def __call__(self, command, *, timeout, **kwargs):
+        endpoint = command[-1]
+        n = len(self.calls)
+        self.calls.append((endpoint, timeout, self.clock()))
+        if "POST" in command:
+            self.posts.append((endpoint, kwargs["input"]))
+        wait = self.latencies[n] if n < len(self.latencies) else 0.0
+        if wait is None or wait >= timeout:
+            self.clock.sleep(timeout)
+            raise subprocess.TimeoutExpired(command, timeout)
+        self.clock.sleep(wait)
+
+        if "/check-runs" in endpoint:
+            red = [_run(3, ARCH, "completed", "failure")]
+            stdout = json.dumps({"total_count": 1, "check_runs": red})
+        elif "/issues?state=open" in endpoint:
+            if self.lookup_error:
+                return subprocess.CompletedProcess(command, 1, stderr=self.lookup_error)
+            page = int(endpoint.rsplit("page=", 1)[1])
+            if page <= self.open_pages:
+                stdout = json.dumps([
+                    {"number": page * 1_000 + k, "title": f"pr {k}", "pull_request": {}}
+                    for k in range(100)
+                ])
+            else:
+                issue = {
+                    "number": 512, "title": rp.LEDGER_CURATION_ISSUE_TITLE,
+                    "html_url": _ISSUE_URL,
+                }
+                stdout = json.dumps([issue] if self.match else [])
+        else:
+            stdout = self.post_response if self.post_status is not None else ""
+            if "--include" in command and self.post_status is not None:
+                stdout = _included_response(self.post_status, stdout)
+            return subprocess.CompletedProcess(
+                command, 1 if self.post_error else 0, stdout, self.post_error
+            )
+        return subprocess.CompletedProcess(command, 0, stdout=stdout)
 
 
 def test_a_missing_verdict_is_filed_when_the_dry_run_predicts_red(
     monkeypatch,
 ) -> None:
-    calls: list = []
-    monkeypatch.setattr(rp, "_gh_api", _issue_api(calls, [[]]))
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
     predicted = rp.CatalogCuration(files={}, residual=("'x' on 'y': first strip",))
     rp.report_arch_checks_at_merge(
         REPO, 7, "d" * 40, state="pending", runs="Arch checks: no check run yet",
-        curation=predicted, run_url=None,
+        curation=predicted, run_url=None, clock=clock,
     )
-    created = [body for args, body in calls if args[-1] == f"repos/{REPO}/issues"]
-    assert len(created) == 1
-    assert "dry run predicts it red" in created[0]["body"]
-    assert "'x' on 'y': first strip" in created[0]["body"]
-    calls.clear()
+    ((endpoint, body),) = gh.posts
+    assert endpoint == f"repos/{REPO}/issues"
+    message = json.loads(body)["body"]
+    assert "dry run predicts it red" in message
+    assert "'x' on 'y': first strip" in message
+    gh.calls.clear()
     rp.report_arch_checks_at_merge(
         REPO, 7, "d" * 40, state="pending", runs="Arch checks: queued",
-        curation=rp.CatalogCuration(files={}), run_url=None,
+        curation=rp.CatalogCuration(files={}), run_url=None, clock=clock,
     )
-    assert calls == []
+    assert gh.calls == []
 
 
 def test_the_open_curation_issue_is_found_past_the_first_page(monkeypatch) -> None:
-    calls: list = []
-    filler = [
-        {"number": n, "title": f"pr {n}", "pull_request": {}} for n in range(100)
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock, open_pages=1, match=True)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    rp._file_ledger_curation_issue(REPO, "body", clock=clock)
+    assert [path for path, _ in gh.posts] == [f"repos/{REPO}/issues/512/comments"]
+
+
+def _report_merge_red(clock) -> None:
+    rp.report_arch_checks_at_merge(
+        REPO, 7, "d" * 40, state="failed", runs=f"{ARCH}: failure",
+        curation=rp.CatalogCuration(files={}), run_url=None, clock=clock,
+    )
+
+
+def _report_base_red(clock) -> None:
+    assert rp.report_red_ledger_base(REPO, "b" * 40, clock=clock) == "failed"
+
+
+@pytest.mark.parametrize("timeout, expected", [(None, 1.0), (5.0, 1.0), (0.5, 0.5)])
+def test_gh_api_checks_the_deadline_after_serializing_the_post(
+    monkeypatch, timeout, expected
+) -> None:
+    clock = _FakeClock(_FILING_START)
+    deadline = clock() + 3.0
+    dumps = rp.json.dumps
+    timeouts = []
+
+    def slow_dumps(body):
+        clock.sleep(2)
+        return dumps(body)
+
+    def run(command, *, timeout, **kwargs):
+        timeouts.append(timeout)
+        return subprocess.CompletedProcess(
+            command, 0, stdout="HTTP/1.1 201 Created\nX-Test: 1\n\n{}"
+        )
+
+    def post():
+        return rp._gh_api(
+            "-X", "POST", f"repos/{REPO}/issues", input_body={"body": "test"},
+            expect_created=True, deadline=deadline, clock=clock, timeout=timeout,
+        )
+
+    monkeypatch.setattr(rp.json, "dumps", slow_dumps)
+    monkeypatch.setattr(rp.subprocess, "run", run)
+    assert post() == "{}"  # Serialization leaves one second.
+    assert timeouts == [expected]
+    with pytest.raises(rp.LedgerProposalError, match="ran out of the 120 s allowed"):
+        post()  # Four seconds elapsed after the second serialization.
+    assert timeouts == [expected]
+
+
+def test_gh_api_does_not_spawn_at_exact_expiry(monkeypatch) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    with pytest.raises(rp.LedgerProposalError, match="ran out of the 120 s allowed"):
+        rp._gh_api(f"repos/{REPO}/issues", deadline=clock(), clock=clock)
+    assert gh.calls == []
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "gh: " + "x" * 500 + " (HTTP 422)\n",
+        "gh: Gateway Timeout (HTTP 504)\n",
+        "gh: Not Found (HTTP 404)\n",
+    ],
+    ids=["truncated", "gateway", "not-found"],
+)
+def test_gh_api_preserves_the_get_command_and_error(monkeypatch, stderr) -> None:
+    endpoint = f"repos/{REPO}/issues?state=open&page=1"
+
+    def run(command, **kwargs):
+        assert command == ["gh", "api", endpoint]
+        assert kwargs == {
+            "input": None, "capture_output": True, "text": True, "timeout": 7,
+        }
+        return subprocess.CompletedProcess(command, 1, stderr=stderr)
+
+    monkeypatch.setattr(rp.subprocess, "run", run)
+    with pytest.raises(RuntimeError) as caught:
+        rp._gh_api(endpoint, timeout=7)
+    assert str(caught.value) == f"gh api {endpoint} failed: {stderr.strip()[:500]}"
+    assert caught.value.status is None
+    assert rp._is_github_not_found(caught.value) == ("HTTP 404" in stderr)
+
+
+def test_gh_api_preserves_an_ordinary_body_request(monkeypatch) -> None:
+    # Only the two filing POSTs ask for headers; every other write keeps its
+    # command, its strict decoding and its plain JSON response.
+    endpoint = f"repos/{REPO}/git/blobs"
+    body = {"content": "test"}
+
+    def run(command, **kwargs):
+        assert command == ["gh", "api", "--input", "-", "-X", "POST", endpoint]
+        assert kwargs == {
+            "input": json.dumps(body), "capture_output": True, "text": True,
+            "timeout": None,
+        }
+        return subprocess.CompletedProcess(command, 0, stdout="{}\n")
+
+    monkeypatch.setattr(rp.subprocess, "run", run)
+    assert rp._gh_api("-X", "POST", endpoint, input_body=body) == "{}\n"
+
+
+@pytest.mark.parametrize(
+    "stdout, status",
+    [
+        (_included_response(502, "upstream (HTTP 422)"), 502),
+        ("connection reset\nHTTP/2.0 201 Created\n", None),
+        ("HTTP/2.0 2010\n", None),
+    ],
+    ids=["bad-gateway", "not-first-line", "invalid-code"],
+)
+def test_gh_api_takes_the_post_error_status_only_from_the_status_line(
+    monkeypatch, stdout, status
+) -> None:
+    def run(command, **kwargs):
+        return subprocess.CompletedProcess(
+            command, 1, stdout, "gh: upstream (HTTP 422)"
+        )
+
+    monkeypatch.setattr(rp.subprocess, "run", run)
+    with pytest.raises(rp.GhApiError) as caught:
+        rp._gh_api("-X", "POST", f"repos/{REPO}/issues", expect_created=True)
+    assert caught.value.status == status
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+@pytest.mark.parametrize("match", [False, True], ids=["create", "comment"])
+@pytest.mark.parametrize(
+    "status, stderr, expected",
+    [
+        (None, "net/http: timeout awaiting response headers", _UNCONFIRMED),
+        (None, "", _UNCONFIRMED),
+        (200, "", _UNCONFIRMED),
+        # gh exits 1 on a redirect it does not follow, as on any status > 299.
+        (301, "gh: HTTP 301\n", _UNCONFIRMED),
+        (307, "gh: HTTP 307\n", _UNCONFIRMED),
+        (308, "gh: HTTP 308\n", _UNCONFIRMED),
+        (403, "gh: Forbidden (HTTP 403)\nThis API needs the repo scope.", _FAILED),
+        (404, "gh: HTTP 404", _FAILED),
+        (422, "gh: Validation Failed (HTTP 422)\n", _FAILED),
+        (502, "gh: upstream (HTTP 422)", _UNCONFIRMED),
+        (504, "gh: Gateway Timeout (HTTP 504)\n", _UNCONFIRMED),
+    ],
+    ids=[
+        "timeout", "no-status", "200", "301", "307", "308", "403", "404", "422",
+        "502", "504",
+    ],
+)
+def test_filing_post_reports_only_a_4xx_as_rejected(
+    monkeypatch, capsys, report, match, status, stderr, expected
+) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock, match=match, post_status=status, post_error=stderr)
+    if status == 200:  # A redirect turned the POST into a GET.
+        gh.post_response = '[{"number": 99}]'
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    report(clock)
+    endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
+    assert [path for path, _ in gh.posts] == [endpoint]
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, expected)
+    if stderr:
+        assert f"gh api -X POST {endpoint} failed: {stderr.strip()}" in out
+    else:
+        received = f"HTTP {status}" if status else "no HTTP status"
+        assert f"returned {received}, expected 201" in out
+    assert ("GitHub may have applied" in out) == (expected == _UNCONFIRMED)
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+def test_a_failed_issue_lookup_cannot_have_filed(monkeypatch, capsys, report) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock, lookup_error="gh: Gateway Timeout (HTTP 504)")
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    report(clock)
+    assert gh.posts == []
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, _FAILED)
+    assert gh.lookup_error in out
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+def test_expiry_before_the_post_cannot_have_filed(monkeypatch, capsys, report) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    lookup = rp._open_ledger_curation_issue
+
+    def slow_lookup(*args, **kwargs):
+        issue = lookup(*args, **kwargs)
+        clock.sleep(rp.LEDGER_CURATION_ISSUE_SECONDS)
+        return issue
+
+    monkeypatch.setattr(rp, "_open_ledger_curation_issue", slow_lookup)
+    report(clock)
+    assert gh.posts == []
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, _FAILED)
+    assert "ran out of the 120 s allowed" in out
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+@pytest.mark.parametrize("match", [False, True], ids=["create", "comment"])
+@pytest.mark.parametrize(
+    "response, location",
+    [
+        ("{", _NO_LOCATION),
+        ("[]", _NO_LOCATION),
+        ("{}", _NO_LOCATION),
+        ('{"number": 99}', f"{REPO}#99"),
+        ('{"number": 99, "html_url": "https://x/99"}', "https://x/99"),
+    ],
+    ids=["unreadable", "list", "empty", "number", "url"],
+)
+def test_filing_post_reports_the_issue_location_on_201(
+    monkeypatch, capsys, report, match, response, location
+) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock, match=match, post_response=response)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    report(clock)
+    endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
+    assert [path for path, _ in gh.posts] == [endpoint]
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, _FILED)
+    assert f"{_FILED} {_ISSUE_URL if match else location}\n" in out
+
+
+_CREATED = _included_response(201, "").encode()
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+@pytest.mark.parametrize("match", [False, True], ids=["create", "comment"])
+@pytest.mark.parametrize(
+    "stdout, stderr, code, expected",
+    [
+        (_CREATED + b"\xff", b"", 0, _FILED),
+        (_CREATED + b'{"title":"\xe2', b"unexpected EOF", 1, _FILED),
+        (b"", b"connection reset \xff", 1, _UNCONFIRMED),
+    ],
+    ids=["invalid-body", "truncated-body", "invalid-stderr"],
+)
+def test_filing_post_decodes_malformed_output_from_a_real_child(
+    monkeypatch, capsys, report, match, stdout, stderr, code, expected
+) -> None:
+    clock = _FakeClock(_FILING_START)
+    gh = _IssueGh(clock, match=match)
+    real_run = subprocess.run
+    posts = []
+    child = (
+        "import sys\n"
+        f"sys.stdout.buffer.write({stdout!r})\n"
+        f"sys.stderr.buffer.write({stderr!r})\n"
+        f"sys.exit({code})"
+    )
+
+    def run(command, **kwargs):
+        if "POST" not in command:
+            return gh(command, **kwargs)
+        posts.append(command)
+        return real_run([sys.executable, "-c", child], **kwargs)
+
+    monkeypatch.setattr(rp.subprocess, "run", run)
+    report(clock)
+    (post,) = posts
+    endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
+    # Without --input - gh would send an empty body.
+    assert post == ["gh", "api", "--input", "-", "--include", "-X", "POST", endpoint]
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, expected)
+    if expected == _FILED:
+        assert f"{_FILED} {_ISSUE_URL if match else _NO_LOCATION}\n" in out
+    else:
+        assert "connection reset \ufffd" in out
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+def test_a_stalled_issue_api_cannot_hold_the_run(monkeypatch, capsys, report) -> None:
+    """A stalled lookup spends the filing budget before any POST is sent."""
+    clock = _FakeClock(_FILING_START)
+    # report_red_ledger_base reads the branch head's check runs first.
+    latencies = [0.0, None] if report is _report_base_red else [None]
+    gh = _IssueGh(clock, latencies=latencies)
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    report(clock)
+    budget = rp.LEDGER_CURATION_ISSUE_SECONDS
+    issue_calls = [call for call in gh.calls if "/check-runs" not in call[0]]
+    assert issue_calls == [
+        (f"repos/{REPO}/issues?state=open&per_page=100&page=1", budget, _FILING_START)
     ]
-    match = {"number": 512, "title": rp.LEDGER_CURATION_ISSUE_TITLE}
-    monkeypatch.setattr(rp, "_gh_api", _issue_api(calls, [filler, [match]]))
-    rp._file_ledger_curation_issue(REPO, "body")
-    posts = [args[-1] for args, _ in calls if "POST" in args]
-    assert posts == [f"repos/{REPO}/issues/512/comments"]
+    assert gh.posts == []
+    assert clock.now == _FILING_START + budget
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, _FAILED)
+    assert "timed out" in out
+
+
+@pytest.mark.parametrize("report", [_report_merge_red, _report_base_red])
+@pytest.mark.parametrize("match", [False, True], ids=["create", "comment"])
+def test_a_post_applied_without_a_response_is_unconfirmed(
+    monkeypatch, capsys, report, match
+) -> None:
+    clock = _FakeClock(_FILING_START)
+    post_index = 2 if report is _report_base_red else 1
+    gh = _IssueGh(clock, match=match, latencies=[0.0] * post_index + [None])
+    monkeypatch.setattr(rp.subprocess, "run", gh)
+    report(clock)
+    endpoint = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
+    assert [path for path, _ in gh.posts] == [endpoint]
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, _UNCONFIRMED)
+    assert "POST" in out and "timed out after 120 s" in out
+    assert "GitHub may have applied" in out
+    assert f'open issue in {REPO} titled "{rp.LEDGER_CURATION_ISSUE_TITLE}"' in out
+
+
+@example(origin=10_000_000.0, latencies=[60.0, 60.0], open_pages=1, match=False)
+@example(origin=10_000.0, latencies=[30.0, 20.0], open_pages=1, match=True)
+@example(origin=0.0, latencies=[60.0, 60.0], open_pages=1, match=False)
+@settings(max_examples=300, deadline=None)
+@given(
+    origin=st.floats(0, 1e7),
+    latencies=st.lists(
+        st.one_of(st.none(), st.floats(0, 70, allow_nan=False)), max_size=14
+    ),
+    open_pages=st.integers(0, rp.LEDGER_CURATION_ISSUE_MAX_PAGES + 1),
+    match=st.booleans(),
+)
+def test_issue_filing_ends_by_its_deadline_and_files_whatever_fits(
+    origin, latencies, open_pages, match
+) -> None:
+    """For the red merge reporter on a fake clock with variable origin,
+    paginated lookups and subprocess calls that answer or time out:
+
+    F1 each subprocess timeout is the time left at spawn. No call starts
+       once the budget is spent.
+    F2 the reporter returns by the deadline on this clock.
+    F3 filing is confirmed exactly when the lookup finishes within the
+       page cap and every required call answers inside its timeout.
+    U  a timed-out POST is unconfirmed. No POST is retried.
+    """
+    clock = _FakeClock(origin)
+    gh = _IssueGh(clock, open_pages=open_pages, match=match, latencies=latencies)
+    out = io.StringIO()
+    with pytest.MonkeyPatch.context() as patch, contextlib.redirect_stdout(out):
+        patch.setattr(rp.subprocess, "run", gh)
+        _report_merge_red(clock)
+    # A leaked stub can mimic the hung process's timeout in a later test.
+    assert rp.subprocess.run is not gh
+    deadline = origin + rp.LEDGER_CURATION_ISSUE_SECONDS
+    assert gh.calls
+    for _endpoint, timeout, at in gh.calls:  # F1
+        assert at < deadline and timeout == deadline - at
+    assert clock.now - deadline <= 1e-9  # F2
+    # F3 and U: predict the outcome from the pages and latencies alone.
+    pages = open_pages + 1
+    expected = _FAILED
+    if pages <= rp.LEDGER_CURATION_ISSUE_MAX_PAGES:
+        now = origin
+        for n in range(pages + 1):
+            if now >= deadline:
+                break
+            wait = latencies[n] if n < len(latencies) else 0.0
+            if wait is None or wait >= deadline - now:
+                if n == pages:  # Only the POST could have taken effect.
+                    expected = _UNCONFIRMED
+                break
+            now += wait
+        else:
+            expected = _FILED
+    if expected == _FAILED:
+        assert gh.posts == []
+    else:
+        assert len(gh.calls) == pages + 1
+        post = f"repos/{REPO}/issues/512/comments" if match else f"repos/{REPO}/issues"
+        assert [path for path, _ in gh.posts] == [post]
+    _assert_filing_outcome(out.getvalue(), expected)
+
+
+@pytest.mark.parametrize("post", [False, True], ids=["lookup", "post"])
+def test_a_hung_gh_process_is_killed_at_the_filing_deadline(
+    monkeypatch, capsys, post
+) -> None:
+    """Exercise the real subprocess timeout with a sleeping child in place of gh."""
+    if post:
+        # Make the POST the first subprocess. A real lookup could itself
+        # time out on a loaded machine before the POST is reached.
+        monkeypatch.setattr(rp, "_open_ledger_curation_issue", lambda *a, **kw: None)
+    real_run = subprocess.run
+    commands = []
+
+    def hung(command, **kwargs):
+        commands.append(command)
+        return real_run([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+
+    monkeypatch.setattr(rp.subprocess, "run", hung)
+    monkeypatch.setattr(rp, "LEDGER_CURATION_ISSUE_SECONDS", 0.5)
+    started = time.monotonic()
+    # A frozen filing clock gives the child the whole 0.5 s even on a loaded
+    # machine. subprocess times it on the real clock.
+    _report_merge_red(_FakeClock(_FILING_START))
+    assert time.monotonic() - started < 15
+    assert ["POST" in command for command in commands] == [post]
+    out = capsys.readouterr().out
+    _assert_filing_outcome(out, _UNCONFIRMED if post else _FAILED)
+    assert "timed out after 0.5 s" in out
 
 
 _SHAPES = [
@@ -251,9 +735,7 @@ _GATE_NAMES = ["Append gate", "Trusted base append gate", ARCH, "Arch bundle dri
     ),
     refuse=st.booleans(),
 )
-def test_merge_happens_only_when_every_required_gate_passed(
-    monkeypatch_session, runs, refuse
-) -> None:
+def test_merge_happens_only_when_every_required_gate_passed(runs, refuse) -> None:
     """For any check-run listing on the head, under either policy:
 
     I1 await_append_gates returns (the caller merges) only when
@@ -269,7 +751,6 @@ def test_merge_happens_only_when_every_required_gate_passed(
         _run(index + 1, name, status, conclusion)
         for index, (name, (status, conclusion)) in enumerate(runs)
     ]
-    _install_runs(monkeypatch_session, lambda: listing)
     required = (
         (*rp.REQUIRED_APPEND_GATES, ARCH) if refuse else rp.REQUIRED_APPEND_GATES
     )
@@ -280,10 +761,12 @@ def test_merge_happens_only_when_every_required_gate_passed(
 
     clock = _FakeClock()
     try:
-        verdicts = rp.await_append_gates(
-            REPO, "c" * 40, 7, timeout_seconds=60, poll_attempts=1,
-            gates=required, advisory=advisory, clock=clock, sleep=clock.sleep,
-        )
+        with pytest.MonkeyPatch.context() as patch:
+            _install_runs(patch, lambda: listing)
+            verdicts = rp.await_append_gates(
+                REPO, "c" * 40, 7, timeout_seconds=60, poll_attempts=1,
+                gates=required, advisory=advisory, clock=clock, sleep=clock.sleep,
+            )
     except rp.LedgerProposalError as exc:
         assert any(state(gate) != "passed" for gate in required)
         rejected = any(state(gate) == "failed" for gate in required)
@@ -296,10 +779,61 @@ def test_merge_happens_only_when_every_required_gate_passed(
     }
 
 
+def test_a_run_count_is_shown_only_while_min_runs_holds_the_gate() -> None:
+    """Round 5's nit: a failed verdict also read "(1 of 2 runs completed)",
+    as if the gate were still waiting."""
+    def url(run_id: int) -> str:
+        return f"https://github.com/{REPO}/actions/runs/{run_id}"
+
+    green = _run(3, ARCH, "completed", "success")
+    describe = rp._describe_gate_runs
+    held = f"{ARCH}: success ({url(3)}) (1 of 2 runs completed)"
+    # Held by min_runs alone: the listing reads as a pass, so the count
+    # says why it is pending. A skipped twin is no run.
+    assert describe(ARCH, [green], 2) == held
+    assert describe(ARCH, [green, _run(4, ARCH, "completed", "skipped")], 2) == held
+    # Enough runs: nothing to explain.
+    assert describe(ARCH, [green, _run(4, ARCH, "completed", "success")], 2) == (
+        f"{ARCH}: success ({url(3)}); {ARCH}: success ({url(4)})"
+    )
+    # A failed verdict is final whatever the count, and a run still going
+    # says so itself.
+    assert describe(ARCH, [_run(3, ARCH, "completed", "failure")], 2) == (
+        f"{ARCH}: failure ({url(3)})"
+    )
+    assert describe(ARCH, [green, _run(4, ARCH, "in_progress", None)], 2) == (
+        f"{ARCH}: success ({url(3)}); {ARCH}: in_progress ({url(4)})"
+    )
+
+
+@settings(max_examples=300, deadline=None)
+@given(arch=st.lists(st.sampled_from(_SHAPES), max_size=4), need=st.integers(0, 3))
+def test_the_run_count_appears_exactly_when_min_runs_holds_a_passing_gate(
+    arch, need
+) -> None:
+    """For any Arch checks runs and min_runs, the advisory verdict
+    await_append_gates returns carries a run count exactly when its state is
+    pending while the runs themselves pass (append_gate_state "passed"), so
+    never on a failed or passed verdict."""
+    runs = [
+        *_green_append_gates(),
+        *(_run(100 + i, ARCH, status, conclusion)
+          for i, (status, conclusion) in enumerate(arch)),
+    ]
+    clock = _FakeClock()
+    with pytest.MonkeyPatch.context() as patch:
+        _install_runs(patch, lambda: runs)
+        verdicts = rp.await_append_gates(
+            REPO, "c" * 40, 7, timeout_seconds=60, poll_attempts=1, advisory=(ARCH,),
+            advisory_grace_seconds=0, min_runs={ARCH: need},
+            clock=clock, sleep=clock.sleep,
+        )
+    state, described = verdicts[ARCH]
+    own = rp.append_gate_state([run for run in runs if run["name"] == ARCH])
+    assert ("runs completed)" in described) == (state == "pending" and own == "passed")
+
+
 _REQUIRED_NAMES = ("Append gate", "Trusted base append gate")
-# Outcomes of the stateful gate-wait property in this process, so the test
-# after it can tell that its oracle really ran on merges under each policy.
-_GATE_WAIT_OUTCOMES: Counter = Counter()
 
 
 _PASSING_SHAPES = [
@@ -323,8 +857,10 @@ def _listing_pool(draw):
     are fixed by its variant, so reading the same variant twice reads the
     same runs. About half the variants pass every required gate (a success
     beside skipped or neutral twins), so waits do end in merges; Arch checks
-    takes one of the shapes the "refuse" rule must tell apart; some
-    listings are padded past one page with unrelated runs."""
+    takes one of the shapes the "refuse" rule must tell apart, and in a
+    passing variant leans to two green runs, the only shape "refuse" merges
+    on, so waits merge under "refuse" too; some listings are padded past
+    one page with unrelated runs."""
     pool = []
     for _variant in range(3):
         passing = draw(st.booleans())
@@ -342,7 +878,11 @@ def _listing_pool(draw):
                     (gate, *draw(st.sampled_from(_SHAPES)))
                     for _ in range(draw(st.integers(0, 2)))
                 ]
-        runs += [(ARCH, *shape) for shape in draw(st.sampled_from(_ARCH_SETS))]
+        arch_sets = st.sampled_from(_ARCH_SETS)
+        if passing:
+            # Lean to the one Arch checks shape "refuse" merges on.
+            arch_sets = st.one_of(st.just(_ARCH_SETS[0]), arch_sets)
+        runs += [(ARCH, *shape) for shape in draw(arch_sets)]
         pad = draw(st.sampled_from([0, 0, rp.APPEND_GATE_CHECK_RUN_PAGE_SIZE + 20]))
         pool.append((runs, pad))
     return pool
@@ -361,16 +901,60 @@ def _listing_runs(pool, variant: int) -> list[dict]:
     return listing
 
 
+_READ_SCRIPTS = st.lists(
+    st.one_of(st.integers(0, 2), st.just("error")), min_size=1, max_size=12
+)
+
+
+def _same_pool(runs: list[tuple], pad: int = 0) -> list[tuple]:
+    """A _listing_pool value whose three variants hold the same runs (each
+    variant still gets its own run ids)."""
+    return [(runs, pad)] * 3
+
+
+_PASS = [(gate, "completed", "success") for gate in _REQUIRED_NAMES]
+_ARCH_GREEN = [(ARCH, "completed", "success")] * 2
+_PAST_A_PAGE = rp.APPEND_GATE_CHECK_RUN_PAGE_SIZE + 20
+
+
+# Explicit examples run on every run of the property, whatever it draws, so
+# its oracle checks merges under both policies every time (round 5's nit:
+# that it did was only likely), and each pins the outcome it must have.
+@example(  # "land", one page, Arch checks green: merges at once.
+    pool=_same_pool([*_PASS, *_ARCH_GREEN]), script=[0], refuse=False,
+    expect="merged",
+)
+@example(  # "land", Arch checks never reports: merges after the grace.
+    pool=_same_pool(_PASS), script=[0], refuse=False, expect="merged",
+)
+@example(  # "land", a pass confirmed by a repeated multi-page read, then
+    # a failed read while Arch checks is queued: merges on the confirmation.
+    pool=_same_pool([*_PASS, (ARCH, "queued", None)], _PAST_A_PAGE),
+    script=[0, 0, "error"], refuse=False, expect="merged",
+)
+@example(  # "refuse", a multi-page pass confirmed by a repeated read.
+    pool=_same_pool([*_PASS, *_ARCH_GREEN], _PAST_A_PAGE), script=[0, 0],
+    refuse=True, expect="merged",
+)
+@example(  # Multi-page passes that no two consecutive reads confirm.
+    pool=_same_pool([*_PASS, *_ARCH_GREEN], _PAST_A_PAGE), script=[0, 1] * 6,
+    refuse=False, expect="refused",
+)
+@example(  # "refuse", Arch checks red.
+    pool=_same_pool([*_PASS, (ARCH, "completed", "failure"), _ARCH_GREEN[0]]),
+    script=[0], refuse=True, expect="refused",
+)
+@example(  # "refuse", one green Arch checks run beside a skipped twin.
+    pool=_same_pool([*_PASS, _ARCH_GREEN[0], (ARCH, "completed", "skipped")]),
+    script=[0], refuse=True, expect="refused",
+)
 @settings(max_examples=400, deadline=None)
 @given(
-    pool=_listing_pool(),
-    script=st.lists(
-        st.one_of(st.integers(0, 2), st.just("error")), min_size=1, max_size=12
-    ),
-    refuse=st.booleans(),
+    pool=_listing_pool(), script=_READ_SCRIPTS, refuse=st.booleans(),
+    expect=st.none(),
 )
 def test_every_merge_rests_on_a_confirmed_pass_in_the_latest_run_of_reads(
-    monkeypatch_session, pool, script, refuse
+    pool, script, refuse, expect
 ) -> None:
     """Over any sequence of listings and failed reads (including listings
     longer than a page, required gates re-run mid-wait and the advisory
@@ -379,6 +963,43 @@ def test_every_merge_rests_on_a_confirmed_pass_in_the_latest_run_of_reads(
     unbroken run of passing reads it ends holds a confirmed pass (one page,
     or the same runs as the passing read before it). The advisory verdict
     returned is the advisory gate's state in that latest read."""
+    with pytest.MonkeyPatch.context() as patch:
+        outcome = _check_gate_wait(patch, pool, script, refuse)
+    assert expect in (None, outcome)
+
+
+def test_the_gate_wait_property_reaches_merges_under_both_policies() -> None:
+    """The property above checks its invariant only when a wait ends in a
+    merge, so its generator must reach merges under each policy (round 3
+    found it almost never did). This runs the same check on a fixed,
+    derandomized sample of the same strategies, so the share it requires is
+    the same on every run, and counts inside this one test, so pytest-xdist
+    cannot put the count and the check in different workers (round 5's
+    nits). The share is measured on the sample, not on the property's own
+    random draw. Over 300 seeds the merge share's minimum was 23% under
+    "land" and 9% under "refuse", so the 5% floor holds with room for a
+    new Hypothesis release to draw a different sample."""
+    outcomes: Counter = Counter()
+
+    @settings(max_examples=400, deadline=None, derandomize=True, database=None)
+    @given(pool=_listing_pool(), script=_READ_SCRIPTS, refuse=st.booleans())
+    def sample(pool, script, refuse) -> None:
+        policy = "refuse" if refuse else "land"
+        with pytest.MonkeyPatch.context() as patch:
+            outcome = _check_gate_wait(patch, pool, script, refuse)
+        outcomes[(policy, outcome)] += 1
+
+    sample()
+    for policy in ("land", "refuse"):
+        merged = outcomes[(policy, "merged")]
+        total = merged + outcomes[(policy, "refused")]
+        assert total and 20 * merged >= total, (policy, merged, total)
+
+
+def _check_gate_wait(patch, pool, script, refuse) -> str:
+    """Run one wait over ``script`` (a listing variant or a failed read per
+    read; the last step repeats) and check the property's invariant if it
+    merged. Returns "merged" or "refused"."""
     size = rp.APPEND_GATE_CHECK_RUN_PAGE_SIZE
     reads: list = []
 
@@ -398,12 +1019,11 @@ def test_every_merge_rests_on_a_confirmed_pass_in_the_latest_run_of_reads(
             }
         )
 
-    monkeypatch_session.setattr(rp, "_gh_api", api)
+    patch.setattr(rp, "_gh_api", api)
     required = (*_REQUIRED_NAMES, ARCH) if refuse else _REQUIRED_NAMES
     advisory = () if refuse else (ARCH,)
     # As propose_ledger_append calls it, under either policy.
     min_runs = {ARCH: 2}
-    policy = "refuse" if refuse else "land"
 
     def state(listing: list[dict], gate: str) -> str:
         runs = [r for r in listing if r["name"] == gate]
@@ -429,10 +1049,8 @@ def test_every_merge_rests_on_a_confirmed_pass_in_the_latest_run_of_reads(
         )
     except rp.LedgerProposalError:
         hypothesis_event("refused")
-        _GATE_WAIT_OUTCOMES[(policy, "refused")] += 1
-        return
+        return "refused"
     hypothesis_event("merged")
-    _GATE_WAIT_OUTCOMES[(policy, "merged")] += 1
     good = [read for read in reads if read != "error"]
     assert good and passed(good[-1])
     run_start = len(good) - 1
@@ -447,6 +1065,7 @@ def test_every_merge_rests_on_a_confirmed_pass_in_the_latest_run_of_reads(
     assert {gate: verdict[0] for gate, verdict in verdicts.items()} == {
         gate: state(latest, gate) for gate in advisory
     }
+    return "merged"
 
 
 def test_a_required_rerun_needs_a_fresh_confirmed_pass(monkeypatch) -> None:
@@ -495,18 +1114,6 @@ def test_a_required_rerun_needs_a_fresh_confirmed_pass(monkeypatch) -> None:
             REPO, "c" * 40, 7, timeout_seconds=600, advisory=(ARCH,),
             advisory_grace_seconds=10_000, clock=clock, sleep=clock.sleep,
         )
-
-
-def test_the_gate_wait_property_checked_merges_under_both_policies() -> None:
-    """The property above checks its invariant only when a wait ends in a
-    merge, so require that a fair share of its examples did, under each
-    policy (round 3 found it almost never did)."""
-    if not _GATE_WAIT_OUTCOMES:
-        pytest.skip("the gate-wait property did not run in this process")
-    for policy in ("land", "refuse"):
-        merged = _GATE_WAIT_OUTCOMES[(policy, "merged")]
-        total = merged + _GATE_WAIT_OUTCOMES[(policy, "refused")]
-        assert total and merged >= max(3, total // 50), (policy, merged, total)
 
 
 def _scripted_reads(monkeypatch, listings) -> list[int]:
@@ -586,7 +1193,11 @@ def test_land_merges_on_an_earlier_confirmation(monkeypatch, ending) -> None:
     (multi-page, a new attempt id on every read), then a failed read or the
     deadline: the merge goes ahead on the earlier confirmation, as it did
     before advisory gates existed (round 3's P3-C, round 4's P3-1)."""
+    clock = _FakeClock()
+    read_at: dict[int, float] = {}
+
     def listings(n: int):
+        read_at.setdefault(n, clock.now)
         if n < 2:
             return _padded([*_green_append_gates(), *_ARCH_QUEUED], 9_000)
         if ending == "failed read" and n == 4:
@@ -601,15 +1212,24 @@ def test_land_merges_on_an_earlier_confirmation(monkeypatch, ending) -> None:
         )
 
     served = _scripted_reads(monkeypatch, listings)
-    clock = _FakeClock()
     verdicts = rp.await_append_gates(
         REPO, "c" * 40, 7, timeout_seconds=600, advisory=(ARCH,),
         advisory_grace_seconds=10_000, min_runs={ARCH: 2},
         clock=clock, sleep=clock.sleep,
     )
     assert verdicts[ARCH][0] == "pending"
-    # The unconfirmed passing reads were really served before the return.
-    assert len(served) >= 4
+    # Exactly which reads were served (round 5's nit: the bound was loose).
+    if ending == "failed read":
+        # Confirmed at read 1, unconfirmed passes at 2 and 3, and the wait
+        # ends on the failed read itself.
+        assert served == [0, 1, 2, 3, 4]
+    else:
+        # The wait for Arch checks runs the whole budget: the last read is
+        # at the deadline, and the merge follows it.
+        assert [read_at[i] for i in served] == [
+            0, 20, 60, 140, 260, 380, 500, 600,
+        ]
+        assert read_at[served[-1]] == clock.now == 600
 
 
 def test_a_required_rerun_restarts_the_advisory_grace(monkeypatch) -> None:
@@ -642,13 +1262,6 @@ def test_a_required_rerun_restarts_the_advisory_grace(monkeypatch) -> None:
     )
     assert verdicts[ARCH][0] == "pending"
     assert clock.now >= repassed_at[0] + 300
-
-
-@pytest.fixture(scope="module")
-def monkeypatch_session():
-    patch = pytest.MonkeyPatch()
-    yield patch
-    patch.undo()
 
 
 # --- The strip proof ------------------------------------------------------------

@@ -24,57 +24,12 @@ from pathlib import Path
 BILLS_DIR = Path(__file__).resolve().parents[2] / "bills"
 
 # Registry of audited compute rows, keyed by (slug, provision index).
-# S.3596 row: certified build-P run, Modal, 2026-07-31 — full artifact at
-# bills/stronger-start-working-families-act/buildP-economy-2026.json.
-ROWS: dict[tuple[str, int], list[dict]] = {
-    ("s3596-119", 0): [
-        {
-            "model": "policyengine-us",
-            "reform": {
-                "gov.irs.credits.ctc.refundable.phase_in.threshold": {
-                    "2026-01-01.2100-12-31": 0
-                }
-            },
-            "result_summary": (
-                "Gains concentrate in the lowest income deciles (decile 1 averages "
-                "+$32/yr vs +$0.30 for decile 10); Gini falls 0.02%. The annual cost "
-                "declines from $1.86B to $1.53B across the window as earnings growth "
-                "lifts families past the old $2,500 floor. State income-tax revenue "
-                "falls about $0.35M per year — itemized separately and excluded from "
-                "the federal figures above."
-            ),
-            "engine": "modal",
-            "pe_us_version": "1.764.6",
-            "pe_core_version": "3.26.11",
-            "dataset": "populace-us-2024-buildp-sparse-rmloss100-cae8640-20260728T011454Z",
-            "certification": {
-                "certified_model_version": "1.764.6",
-                "running_model_version": "1.764.6",
-                "certified": True,
-            },
-            "year": 2026,
-            "region": "us",
-            "status": "ok",
-            "budgetary_impact": -1826050568.80,
-            "ten_year_budgetary_impact": -17069142980.93,
-            "ten_year_window": "2026-2035",
-            "poverty_child_pct_change": -0.0115527,
-            "beneficiaries_share": 0.0648,
-            "note": (
-                "Static microsim, one evidence stream with its own error bars. "
-                "Anchors: PolicyEngine -$1.6B/yr on an older data build; Tax Policy "
-                "Center ~$1.0B/yr."
-            ),
-            "source": (
-                "Audited call path scripts/tools/policyengine.py per POLICYENGINE.md; "
-                "run scripts/tools/modal_economy.py 2026-07-31 on the certified stack; "
-                "full artifacts bills/stronger-start-working-families-act/"
-                "buildP-economy-2026.json and buildP-sweep-2026-2035.json "
-                "(sum-checked; PR #64)."
-            ),
-        }
-    ],
-}
+# S.3596's row (build P, Modal, 2026-07-31) was withdrawn on 2026-12-13
+# (bills/provenance/s3596-119/compute-withdrawal-2026-12-13.json): the bill row
+# recorded certified: false, which POLICYENGINE.md §0.2 bars from a published
+# number, and the run priced a $0 refundable phase-in threshold where S.3596 §2
+# sets $1. Its artifacts stay in bills/stronger-start-working-families-act/.
+ROWS: dict[tuple[str, int], list[dict]] = {}
 
 
 # Run artifacts that ground the registry rows (land via PR #64). When present,

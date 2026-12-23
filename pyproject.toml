@@ -37,7 +37,7 @@ Issues = "https://github.com/ThesisInstitute/thesis/issues"
 custody = [
     # Native captured IRS workbook extractions replay offline during custody.
     "xlrd==2.0.1",
-    "receipt==0.6.2; python_version >= '3.11'",
+    "receipt==0.7.0; python_version >= '3.11'",
     # SBA custody replays geometry through pypdf layout internals; any version
     # bump must pass the official-layout and adversarial-fixture suite first.
     "pypdf==6.14.2",
@@ -75,6 +75,13 @@ experiments = [
 mcp = [
     "mcp[cli]>=1.26.0",
 ]
+stan = [
+    # Bayesian model candidates (brier/stan_candidates.py). stanli runs Stan
+    # programs with no per-model C++ compile. We have fit it under a macOS
+    # deny-write sandbox; the analyst's Linux sandbox is untested.
+    # Exact-pinned: a bump must pass tests/test_stan_candidates.py first.
+    "stanli==0.25.0",
+]
 bills = [
     "httpx>=0.27",
     "pypdf>=5.1",
@@ -88,8 +95,10 @@ dev = [
     "pyyaml>=6.0.2",
     # The IRS SOI and EIA DNav adapter fixtures parse real .xls workbooks.
     "xlrd==2.0.1",
-    # Property tests (tests/test_resolution_status.py).
-    "hypothesis>=6.140",
+    # Property tests: tests/test_resolution_status.py, and the stateful
+    # challenge one-shot ledger in tests/test_ingest_challenge_submissions.py
+    # (real git histories against a reference model).
+    "hypothesis>=6.168.1",
 ]
 
 [tool.setuptools.packages.find]

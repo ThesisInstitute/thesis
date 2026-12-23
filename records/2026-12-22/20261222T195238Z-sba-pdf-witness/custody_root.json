@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "thesis_custody_root_v1",
+  "custodyInventoryVersion": 2,
+  "runMode": "sba_pdf_witness",
+  "hashAlgorithm": "sha256",
+  "canonicalJson": "UTF-16 code-unit key order; ECMAScript JSON number/string encoding",
+  "artifacts": [
+    {
+      "artifactType": "fetch_event",
+      "path": "fetch_event.json",
+      "sha256": "d484fd4ae08c0248f7ae5f377aecf426c696059e127c30bcbfb2b5d1a2c6e5cb",
+      "bytes": 1582,
+      "createdAt": "2026-12-22T19:52:38Z",
+      "canonicalJsonSha256": "c55727b20c30bb12e29481b88644d82ed00df0667e36bb92a822a06d61b651d3"
+    },
+    {
+      "artifactType": "landing_archive",
+      "path": "upstream/landing-page.html.gz",
+      "sha256": "36767ede3f2a38aaf9e86c3ecb712282b85d7e5cbf2cd8b4bcb1ad5e3496fd59",
+      "bytes": 23791,
+      "createdAt": "2026-12-22T19:52:38Z"
+    }
+  ],
+  "manifestWithoutCustodyRoot": {
+    "path": "manifest.json",
+    "excludedField": "custodyRootSha256",
+    "canonicalJsonSha256": "c9c1f16a064bc64e0a848eaddc33011347e33462888137481986d3d880ebe6fb"
+  }
+}

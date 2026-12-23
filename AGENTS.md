@@ -349,7 +349,7 @@ Resolution and scoring code should preserve these invariants:
 Chronicle is append-only, so a correction is a new row whose
 `assertionVersion.supersedes` names the version it replaces. The site grades
 on the ledger's current view (`site/src/data/ledger-current-view.ts`, a port
-of receipt 0.6.2's `effective_current_rows`), which works as follows:
+of receipt 0.7.0's `effective_current_rows`), which works as follows:
 
 - The correction grades in place of the row it supersedes, and it still has to
   pass `getResolutionContractViolation`.
