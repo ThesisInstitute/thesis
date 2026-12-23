@@ -28,7 +28,7 @@ the resolver's own writer over real Chronicle rows and records:
   reader that took the steps in another order, or reached the later row of
   a step first, would refuse for the other defect. Each case records what
   the port returned, the id each restatement it accepted supersedes or its
-  refusal, and whether Chronicle's append gate (receipt 0.6.2
+  refusal, and whether Chronicle's append gate (receipt 0.7.0
   ``check_rows`` and ``check_binding_shapes``) accepts the ledger.
 
 site/src/__tests__/ledger-restatement-fixture.test.ts replays every case
