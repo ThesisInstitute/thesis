@@ -1,11 +1,11 @@
 {
   "schemaVersion": "thesis_resolution_status_v1",
-  "asOf": "2026-12-23",
+  "asOf": "2026-12-24",
   "run": {
     "logAvailable": true,
-    "completed": false,
+    "completed": true,
     "loopCompleted": true,
-    "error": "LedgerProposalError  append gate failed for PolicyEngine/chronicle 512  Append gate  failure (https //github.com/PolicyEngine/chronicle/actions/runs/51422723366/job/158895176745)  refusing to merge"
+    "error": ""
   },
   "targets": {
     "ons.labour.claimant_count.2026_06.first_print": {
@@ -802,8 +802,15 @@
       "state": "refused",
       "code": "FIRST_PRINT_WINDOW_MISSED",
       "reason": "The resolver refused this target at its first-print check."
+    },
+    "statcan.gdp_by_industry.monthly_growth.2026_10.first_print": {
+      "forecastSlug": "canada-monthly-gdp-growth-october-2026",
+      "resolutionDate": "2026-12-23",
+      "state": "refused",
+      "code": "FIRST_PRINT_WINDOW_MISSED",
+      "reason": "The resolver refused this target at its first-print check."
     }
   },
-  "generatedAtUtc": "2026-12-23T20:01:17Z",
-  "workflowRun": "51421772671"
+  "generatedAtUtc": "2026-12-24T19:43:54Z",
+  "workflowRun": "51654588107"
 }
