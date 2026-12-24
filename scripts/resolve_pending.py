@@ -9753,20 +9753,6 @@ def bls_series_rows(
     return rows, raw, url, retrieved_at
 
 
-def bls_fetch_end_year(spec: Mapping[str, Any], period: str) -> int:
-    """The last year to ask BLS for when resolving ``period``.
-
-    The month after a December target falls in the next year. A request capped
-    at the target's own year could never show it, so December would look like
-    the latest month after January has published, with only BLS's own "latest"
-    marker to say otherwise.
-    """
-    offset = spec.get("fetch_end_year_offset", 0)
-    if spec["period_type"] == "month" and period.endswith("-12"):
-        offset = max(offset, 1)
-    return int(period[:4]) + offset
-
-
 def bls_anchor_mismatches(
     rows: dict[str, dict[str, Any]], anchors: dict[str, float]
 ) -> list[str]:
@@ -20075,7 +20061,7 @@ def _main() -> int:
             bls_key = (
                 series_id,
                 spec["anchor_start_year"],
-                bls_fetch_end_year(spec, period),
+                int(period[:4]) + spec.get("fetch_end_year_offset", 0),
             )
             if bls_key not in bls_cache:
                 bls_cache[bls_key] = bls_series_rows(*bls_key)

@@ -619,6 +619,10 @@ def _run_main(
         resolve_pending, "registration_contracts", lambda: registrations
     )
     monkeypatch.setattr(resolve_pending, "utc_now", lambda: now)
+    # main() skips a release later than the run's day, so that day is `now`'s
+    # too: a test's result must not depend on the date the suite runs on.
+    today = dt.date.fromisoformat(now[:10])
+    monkeypatch.setattr(resolve_pending, "local_today", lambda: today)
     monkeypatch.setattr(resolve_pending, "bls_series_rows", fetch)
     argv = ["resolve_pending.py", *(["--dry-run"] if dry_run else [])]
     monkeypatch.setattr(sys, "argv", argv)
