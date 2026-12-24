@@ -522,6 +522,37 @@ def test_the_unemployment_note_does_not_claim_cps_is_never_revised() -> None:
 # --- the resolver's own loop ---------------------------------------------------
 
 
+def _served_through(
+    raw: bytes, end_year: int, extra_rows: tuple[tuple[str, str, bool], ...]
+) -> bytes:
+    """What BLS would serve for a request that ends at ``end_year``.
+
+    ``extra_rows`` are ``(period, value, marked latest)`` months published
+    after the capture. They take over its "latest" marker, and every row past
+    ``end_year`` is dropped. A capture that needs neither keeps its own bytes.
+    """
+    payload = json.loads(raw)
+    (served,) = payload["Results"]["series"]
+    captured = served["data"]
+    data = captured
+    if extra_rows:
+        data = [
+            {
+                "year": period[:4],
+                "period": f"M{period[5:]}",
+                **({"latest": "true"} if latest else {}),
+                "value": value,
+                "footnotes": [{}],
+            }
+            for period, value, latest in sorted(extra_rows, reverse=True)
+        ] + [{k: v for k, v in row.items() if k != "latest"} for row in captured]
+    data = [row for row in data if int(row["year"]) <= end_year]
+    if data == captured:
+        return raw
+    served["data"] = data
+    return json.dumps(payload).encode()
+
+
 def _run_main(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -536,8 +567,14 @@ def _run_main(
     ledger: str = "",
     dry_run: bool = True,
     exit_code: int = 0,
+    extra_rows: tuple[tuple[str, str, bool], ...] = (),
+    end_years: list[int] | None = None,
 ) -> tuple[str, str]:
-    """Drive ``main()`` over one pending reference; returns (ref, stdout)."""
+    """Drive ``main()`` over one pending reference; returns (ref, stdout).
+
+    The fetch serves the capture plus ``extra_rows``, cut at the end year the
+    resolver asks for. Each end year asked for is appended to ``end_years``.
+    """
     spec = resolve_pending.BLS_API_ADAPTERS[series]
     contract = register_targets.build_contract(
         _target(series, period=period, release=release), dt.date(2026, 1, 2)
@@ -548,12 +585,15 @@ def _run_main(
         if registered
         else {}
     )
-    raw = (FIXTURES / CAPTURES[series][0]).read_bytes()
-    rows = resolve_pending.bls_rows_from_payload(raw, spec["series_id"])
+    captured = (FIXTURES / CAPTURES[series][0]).read_bytes()
 
     def fetch(series_id: str, start: int, end: int):
         if not fetch_allowed:
             raise AssertionError("a keyless BLS request was spent on a refused ref")
+        if end_years is not None:
+            end_years.append(end)
+        raw = _served_through(captured, end, extra_rows)
+        rows = resolve_pending.bls_rows_from_payload(raw, spec["series_id"])
         url = resolve_pending.BLS_API_URL.format(series=series_id, start=start, end=end)
         return rows, raw, url, now
 
@@ -621,6 +661,74 @@ def test_resolver_never_fetches_for_a_registrable_ref_with_no_registration(
     )
     assert "BINDING/ADAPTER MISMATCH (refusing, no registered bls-api binding" in out
     assert ref in out and "nothing new to record" in out
+
+
+def test_a_december_print_is_refused_once_january_is_published(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # BLS's marker is wrong here: it still calls December the latest month.
+    # Only the January row shows that December's first-print window has closed,
+    # so the request has to reach into the next year to see it.
+    ref, out = _run_main(
+        monkeypatch,
+        capsys,
+        series="bls.cps.unemployment_rate",
+        period="2026-12",
+        release="2027-01-08",
+        now="2027-02-06T13:40:00Z",
+        extra_rows=(("2026-12", "4.0", True), ("2027-01", "4.2", False)),
+    )
+    assert f"FIRST-PRINT WINDOW MISSED (refusing): {ref}" in out
+    assert "nothing new to record" in out
+
+
+def test_a_december_print_resolves_while_it_is_the_last_month(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    end_years: list[int] = []
+    ref, out = _run_main(
+        monkeypatch,
+        capsys,
+        series="bls.cps.unemployment_rate",
+        period="2026-12",
+        release="2027-01-08",
+        now="2027-01-09T13:40:00Z",
+        extra_rows=(("2026-12", "4.0", True),),
+        end_years=end_years,
+    )
+    assert f"resolve {ref} -> 4.0 percent" in out
+    assert end_years == [2027]
+
+
+def test_a_november_print_asks_for_its_own_year_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    end_years: list[int] = []
+    ref, out = _run_main(
+        monkeypatch,
+        capsys,
+        series="bls.cps.unemployment_rate",
+        period="2026-11",
+        release="2026-12-04",
+        now="2026-12-05T13:40:00Z",
+        extra_rows=(("2026-11", "4.0", True),),
+        end_years=end_years,
+    )
+    assert f"resolve {ref} -> 4.0 percent" in out
+    assert end_years == [2026]
+
+
+@pytest.mark.parametrize("series", sorted(resolve_pending.BLS_API_ADAPTERS))
+def test_every_bls_request_reaches_the_month_after_its_target(series: str) -> None:
+    spec = resolve_pending.BLS_API_ADAPTERS[series]
+    if spec["period_type"] == "year":
+        # The annual spec already asks for one year more, and only one.
+        assert resolve_pending.bls_fetch_end_year(spec, "2026") == 2027
+        return
+    assert [
+        resolve_pending.bls_fetch_end_year(spec, f"2026-{month:02d}")
+        for month in range(1, 13)
+    ] == [2026] * 11 + [2027]
 
 
 # --- routing ----------------------------------------------------------------
