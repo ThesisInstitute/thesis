@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "thesis_sba_pdf_witness_run_v1",
+  "retrievedAt": "2026-12-26T17:59:05Z",
+  "source": {
+    "entryUrl": "https://www.sba.gov/document/report-small-business-administration-loan-program-performance",
+    "allowedHosts": [
+      "legacy.sba.gov",
+      "www.sba.gov"
+    ],
+    "requiredSeries": [
+      "sba.disaster.loan_program.charge_off_amount",
+      "sba.disaster.loan_program.charge_off_rate_upb",
+      "sba.disaster.loan_program.post_charge_off_recovery"
+    ],
+    "parserContract": "scripts/sba_loan_performance.py:SBA_REPORT_SPECS:v3"
+  },
+  "outcome": "failed",
+  "ok": false,
+  "fetchEventPath": "fetch_event.json",
+  "bundle": null,
+  "previousCompleteCapture": null,
+  "failure": {
+    "stage": "landing validation",
+    "reason": "SBA CAPTURE FAILED (refusing): landing page must link exactly one recognized bundle, found 0"
+  },
+  "custodyInventoryVersion": 2,
+  "runMode": "sba_pdf_witness",
+  "manifestHashSemantics": "canonical-json-v1; exclude artifacts where artifactType=manifest and exclude custodyRootSha256",
+  "artifacts": [
+    {
+      "artifactType": "fetch_event",
+      "path": "records/2026-12-26/20261226T175905Z-sba-pdf-witness/fetch_event.json",
+      "sha256": "23df63e018eec0ae1d01d42cf4e64897cbd883beb0c9b13bef011d27b10a64c0",
+      "bytes": 1582,
+      "createdAt": "2026-12-26T17:59:05Z",
+      "canonicalJsonSha256": "a3aca3952515d89c53b8fff2dbee931d815f83ed33af083f1d5e48f3fd99c4de"
+    },
+    {
+      "artifactType": "landing_archive",
+      "path": "records/2026-12-26/20261226T175905Z-sba-pdf-witness/upstream/landing-page.html.gz",
+      "sha256": "36767ede3f2a38aaf9e86c3ecb712282b85d7e5cbf2cd8b4bcb1ad5e3496fd59",
+      "bytes": 23791,
+      "createdAt": "2026-12-26T17:59:05Z"
+    },
+    {
+      "artifactType": "manifest",
+      "path": "records/2026-12-26/20261226T175905Z-sba-pdf-witness/manifest.json",
+      "sha256": "d83f04148e393d1b8eb55f8b3bc3cf5ce4703467562539d24e2a8b7a07c36fe6",
+      "bytes": 1506,
+      "createdAt": "2026-12-26T17:59:05Z",
+      "hashMode": "canonical-json-v1; exclude artifacts where artifactType=manifest and exclude custodyRootSha256"
+    }
+  ],
+  "custodyRootSha256": "c0403efcb7a5ca992b4e8a45031f9833ff7512da6f0c4e215b44d6405a681ea8"
+}
