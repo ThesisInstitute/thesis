@@ -12,22 +12,22 @@
   },
   "dependencies": {
     "brier-design": "github:ThesisInstitute/thesis-design#v1.3.1",
-    "next": "^16.2.6",
-    "react": "^19.2.6",
-    "react-dom": "^19.2.6"
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.3.0",
+    "@tailwindcss/postcss": "^4.3.5",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@types/node": "^25.9.1",
-    "@types/react": "^19.2.15",
-    "@types/react-dom": "^19.2.3",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "fast-check": "^4.10.2",
     "jsdom": "^29.1.1",
-    "postcss": "^8.5.15",
+    "postcss": "^8.5.35",
     "prettier": "^3.8.3",
-    "tailwindcss": "^4.3.0",
+    "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
     "vitest": "^4.1.7"
   }
