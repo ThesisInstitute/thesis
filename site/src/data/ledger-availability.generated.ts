@@ -18,7 +18,7 @@ export interface LedgerAvailabilityRow {
   lastExcludedReleaseDigicertGenTimeUtc: string | null;
 }
 
-export const LEDGER_AVAILABILITY_HEAD_SHA = "e21200718fdce3434d422b82a88082ac9a167ef2";
+export const LEDGER_AVAILABILITY_HEAD_SHA = "357343056ad7635889d6f7cfde430917f2f3f737";
 export const LEDGER_LEGACY_QUARANTINE_LINE_COUNT = 128;
 
 export const LEDGER_AVAILABILITY: readonly LedgerAvailabilityRow[] = [
